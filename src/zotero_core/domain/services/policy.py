@@ -9,7 +9,7 @@ WHY NOT rapidfuzz
 `calfuzz` (CalibreSuite) uses it and measures 97% recall against 69% for substring
 matching. It is the better library. It is also a C extension, and this package has
 `dependencies = []` on purpose. `difflib` is stdlib and gets most of the way; see
-`fuzzy_score` for the algorithm and its measured behaviour.
+`score_tokens` for the algorithm and its measured behaviour.
 """
 
 from __future__ import annotations
@@ -54,7 +54,8 @@ def surname_of(creator: dict[str, str]) -> str:
 
 
 def fuzzy_score(query: str, candidate: str) -> float:
-    """How well `query` matches `candidate`, 0.0 to 1.0. Order does not matter."""
+    """How well `query` matches `candidate`, 0.0 to 1.0. Asymmetric: every query word is scored
+    against its best candidate word, so swapping the arguments changes the score."""
     return score_tokens(normalize_title(query).split(), normalize_title(candidate))
 
 

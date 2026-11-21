@@ -4,8 +4,8 @@ Exists to serve the WRITE gate in `application/services/` without putting any SQ
 there. Every precondition a write needs is a read -- does this key resolve, is it
 already in the trash, what type is it, what hangs off it -- and ZoteroSuite's rule
 is that consumers do not duplicate Zotero SQL (README, "Rules of the road"). So
-the reads live here, in the canonical read layer, and `zotero_core.application` reaches
-Zotero through exactly one channel: the linker plugin's HTTP endpoint.
+the reads live here, in the canonical read layer, and `zotero_core.application` writes to
+Zotero only through the two plugin transports: linker (HTTP) and cookjohn (MCP JSON-RPC).
 
 core stays READ-ONLY. Nothing here opens the database read-write.
 
@@ -230,7 +230,7 @@ class ZoteroItemStore:
     # ----------------------------------------------------------------------
     # prior state, for writes that overwrite rather than add
     #
-    # Three of cookjohn's write tools REPLACE a whole collection of values rather
+    # Two of cookjohn's write tools REPLACE a whole collection of values rather
     # than merging: `write_tag` action='set', and `write_metadata`'s `creators`
     # array. calibre-core has the scar from exactly this shape -- a plain
     # identifier write replaced the whole set and silently deleted book 256's
@@ -433,10 +433,9 @@ class ZoteroItemStore:
         field, so reading the base name back finds nothing and a verifier comparing
         written names against stored names calls a successful write unverified.
 
-        Read out of `baseFieldMappingsCombined` rather than hard-coded, for the reason
-        the annotation reads already follow: the mapping is the database's own data and
-        it moves with Zotero's schema version. A table this method invents would be a
-        second answer that drifts.
+        Read out of `baseFieldMappingsCombined` rather than hard-coded: the mapping is the
+        database's own data and it moves with Zotero's schema version. A table this method
+        invents would be a second answer that drifts.
         """
         conn, _ = self._connect()
         try:

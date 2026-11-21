@@ -1,6 +1,6 @@
 """Coercing the arguments a HUMAN or an AGENT typed into what a verb expects.
 
-ONE implementation, shared by the CLI and both MCP adapters. `parse_types` existed twice —
+ONE implementation, shared by the CLI and the read MCP adapter. `parse_types` existed twice —
 `cli.py` took `str` only, `read_mcp.py` took `Any` and also handled `list` — with six call
 sites split between them and no import linking the two, so they were free to drift and the
 CLI silently could not accept the list form an agent sends.

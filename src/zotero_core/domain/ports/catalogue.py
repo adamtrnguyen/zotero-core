@@ -2,15 +2,16 @@
 
 Every precondition a verb checks is a read — does the key resolve, is it already trashed,
 what tags are there to be replaced, which base field does this item type map to. This
-port is exactly that set and nothing else: six methods and two attributes, taken from
-every `store.*` reference in the write layer rather than from `ZoteroItemStore`'s full
-surface, which is larger and serves the read side too.
+port is exactly that set and nothing else: eleven methods and two attributes: six taken from
+every `store.*` reference in the write layer, plus the five the read facade reads (listed
+below). Together they cover every public method of `ZoteroItemStore`.
 
 Narrower than the class that implements it, on purpose. A port copied from an
 implementation is just the implementation with extra steps; this one states what the
 application actually depends on, so widening it is a visible decision.
 
-`pdf_attachments`, `trashed_count` and `trashed_items` are read by the READ facade, not by
+`pdf_attachments`, `trashed_count`, `trashed_items`, `all_tags` and `items_with_tag` are read
+by the READ facade, not by
 a write gate. They sit here rather than in a second item port because two ports over one
 class, split only by which consumer calls them, is bookkeeping rather than design.
 """

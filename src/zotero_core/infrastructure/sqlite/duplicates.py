@@ -24,11 +24,11 @@ VERDICT TIERS, same three as calibre-core
   ok    -- nothing matched.
 
 Everything here runs off the catalogue -- no file is opened, no network call is
-made -- so the whole check is three queries over a few thousand rows.
+made -- so the whole check is two queries over a few thousand rows.
 
 ON THE NORMALISER
 -----------------
-`_norm_title` is `domain.policy.normalize_title`, shared with the search layer so the two
+`_norm_title` is `domain.services.policy.normalize_title`, shared with the search layer so the two
 cannot drift. Kana voicing marks are preserved there (phonemic); Latin accents fold
 (decoration).
 
@@ -59,7 +59,7 @@ def check_duplicate(
 ) -> dict:
     """Look for an existing item matching the one about to be created.
 
-    Returns {"verdict": "block"|"warn"|"ok", "signals": [...]}, where each signal
+    Returns {"verdict": "block"|"warn"|"ok", "signals": [...], "read_mode": ...}, where each signal
     names the matched item key and says which evidence matched.
 
     Trashed items are reported but do NOT block: something in the trash is on its

@@ -1,7 +1,8 @@
-"""Searching the library: annotations, full text, and one attachment's extracted text.
+"""Searching the library: item metadata, annotations, full text, and one attachment's extracted
+text.
 
-`items` here is the fuzzy title search; `CollectionCatalogue.items` is a collection's
-membership listing. Same name, different ports.
+`items` here is the fuzzy search over titles, creators, tags and DOI;
+`CollectionCatalogue.items` is a collection's membership listing. Same name, different ports.
 
 `library_id` and `for_library` are on the port because the read facade offers every search
 per-library without constructing a store itself: asking the current adapter for a sibling

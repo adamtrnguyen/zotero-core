@@ -98,7 +98,7 @@ allow_indirect_imports = True
 # (docs/history/package-structure.md).
 #
 # `interfaces` is excluded because it is the layer allowed to import `mcp`, and it does
-# so INSIDE `main()`; AST tests assert that from the other direction.
+# so INSIDE `mcp_runtime.run_stdio()`; AST tests assert that from the other direction.
 [importlinter:contract:mcp-only-in-the-adapter]
 name = only interfaces may import mcp, so the rest stays stdlib-only
 type = forbidden

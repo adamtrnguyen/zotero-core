@@ -8,14 +8,15 @@ docs/history/mcp-surface.md.
 
 Nothing about the gates moves. A process boundary was never what protected a write: every
 write verb runs its own preflight, duplicate refusal, journal and read-back, and agent
-permissions are granted per TOOL, not per server. This module only concatenates the three
+permissions are granted per TOOL, not per server. This module only concatenates the two
 tool tables and routes each call to the adapter that owns it, so each keeps its own error
 envelope -- the read side's `{ok, code, error}`, the write side's `WriteBlocked` detail.
 
 `--read-only` serves the read table alone. It is the mode for a context that must not write.
 
-`read_mcp` and `write_mcp` stay as modules: they own their tables and envelopes. Their own
-entry points are gone, so there is exactly one way to start a Zotero server.
+`read_mcp` and `write_mcp` stay as modules: they own their tables and envelopes. Their
+console-script entry points are gone (pyproject registers only `zotero-core-mcp`), though each
+module still defines `run()` and `main()`.
 
 WHY THE SERVER SENDS INSTRUCTIONS
 ---------------------------------

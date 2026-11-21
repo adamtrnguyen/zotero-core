@@ -2,10 +2,10 @@
 
 WHY TWO PORTS AND NOT ONE `WriteTransport`
 ------------------------------------------
-The refactor plan called for a single `WriteTransport`. The code says otherwise, and the
-code is right: the two clients share no method. Measured off every call site in the write
-layer — `cookjohn.call` and `linker.post`, and `ping` on both — so a merged port would
-have to be the UNION, and every implementation would then declare a method it cannot
+The refactor plan called for a single `WriteTransport`. The code says otherwise, and the code is
+right: the two clients share only `ping`. Measured off every call site in the write layer —
+`cookjohn.call` and `cookjohn.find_key`, `linker.post`, and `ping` on both — so a merged port
+would have to be the UNION, and every implementation would then declare a method it cannot
 serve. Two ports each describe something real; one would describe neither.
 
 They stay separate for the same reason the transports themselves do: neither knows the
@@ -52,7 +52,7 @@ class Cookjohn(Protocol):
 
 @runtime_checkable
 class Linker(Protocol):
-    """The HTTP plugin that performs attachment and selection work."""
+    """The HTTP plugin that performs attachment linking, trash/restore and annotation creation."""
 
     def post(self, path: str, payload: dict) -> dict: ...
 

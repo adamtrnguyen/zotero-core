@@ -2,7 +2,7 @@
 
 Separate from `Catalogue` because the two are read by different things and the split is
 already in the code: `Catalogue` is what every write gate uses (does this key exist, what
-tags does it carry), while this is used only by the six collection verbs, to answer
+tags does it carry), while this is used by the six collection verbs and the read facade, to answer
 "where does this collection sit" and "what is already in it".
 
 A port, not a deferred import of the store: a function-level import is still a

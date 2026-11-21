@@ -26,9 +26,10 @@ behaviour change dressed as a refactor: `update_metadata` sets `undo_call` to No
 purpose when nothing was overwritten (cookjohn has no field-remove, so no inverse is
 expressible) and a test asserts exactly `result["undo_call"] is None`.
 
-So `undo_call: null` means "this verb has an undo concept and this call has none", while
-an absent key means "this verb does not journal at all" -- e.g. `add_items_to_collection`,
-whose inverse is a plain removal. Collapsing the two would lose which is which.
+So `undo_call: null` means "this verb has an undo concept and this call has none", while an
+absent `undo_manifest` key means "this verb does not journal at all" -- e.g.
+`add_items_to_collection`, which still returns an `undo_call` (a plain removal). Collapsing the
+two would lose which is which.
 """
 
 from __future__ import annotations
@@ -40,7 +41,9 @@ from typing import Any
 _UNSET = object()
 
 # The `transport` values a verb may report. `both` is preflight, which probes each plugin
-# separately on purpose; `none` is a verb that touches no plugin at all.
+# separately on purpose; `none` is a verb that touches no plugin itself: `resolve_paper`,
+# the list/undo dry runs, and `undo`, whose replayed verb reports its own transport in
+# `result`.
 TRANSPORTS = frozenset({"cookjohn", "linker", "both", "none"})
 
 

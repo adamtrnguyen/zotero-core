@@ -225,7 +225,8 @@ class TrashedItem:
     """One item in the trash, with the date it was put there.
 
     The only way to name a trashed item: trashed rows are excluded from `search.items` and
-    belong to no collection, so "which of these did I trash, and when" needs this read.
+    hidden from collection listings by default, so "which of these did I trash, and when" needs
+    this read.
 
     `date_deleted` is Zotero's own string (`YYYY-MM-DD HH:MM:SS`, UTC), passed through rather
     than parsed. Parsing it here would invent a timezone the database does not state.

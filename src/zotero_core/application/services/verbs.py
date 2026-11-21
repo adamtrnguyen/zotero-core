@@ -25,7 +25,8 @@ THE GATES
   * keys are shape-checked, then RESOLVED against the library before anything is sent
   * a create is duplicate-checked first
   * an operation that REPLACES a list refuses unless asked twice
-  * whatever is about to be overwritten is journalled with its inverse
+  * whatever is about to be overwritten is journalled, with its inverse where one can be
+    expressed (a `write_note` update, and metadata fields that were absent before, have none)
   * the result is re-read rather than believed
 
 WHAT REPLACES RATHER THAN MERGES, AND WHY IT IS GATED
@@ -39,7 +40,8 @@ calibre-core carries the scar from exactly this shape: `calibredb set_metadata
 --field identifiers:` REPLACES the identifier set, and using it to add an ISBN
 silently deleted book 256's `zotero` identifier -- the link to its Zotero item.
 Nothing in the output announced the loss. So `add_tags` and `remove_tags` are the
-normal path and read-modify-write against the live tag list; `set_tags` and
+normal path (they read the live tag list for their gates and verification, and send only
+the tags to add or remove); `set_tags` and
 `replace_creators` exist, are separately named, and refuse without `force=True`.
 Naming them separately is the point: dropping a value should be a decision, not a
 side effect of setting a different one.
@@ -71,9 +73,8 @@ def check_keys(item_keys) -> list[str]:
     """Normalise and shape-check a batch. Order preserved, duplicates dropped.
 
     Duplicates are dropped rather than refused: asking to trash the same key twice is
-    a harmless caller-side accident, and passing it through would make the plugin's
-    reported count disagree with the number of items affected -- which is the number
-    the verification step compares against.
+    a harmless caller-side accident, and passing it through would make the number of
+    keys sent disagree with the number of distinct items affected.
     """
     if isinstance(item_keys, str):
         # A string is iterable, so without this `trash_items("ABCD2345")` becomes
@@ -269,7 +270,8 @@ def _verify_attachment(
     this asks whether the thing the row promises is actually on disk: a linked attachment
     pointing at a renamed directory looks like it has a PDF and opens to an error.
 
-    `expect_file=False` for a linked URL, which correctly has no file at all.
+    `expect_file=False` skips the file check (no current caller passes it; a linked URL, which
+    correctly has no file at all, would need it).
 
     `file_exists: None` means UNRESOLVABLE, not missing: a path stored relative to
     Zotero's base directory cannot be resolved from sqlite, because that base lives in
@@ -698,7 +700,8 @@ def replace_creators(
 
 
 def add_tags(item_key: str, tags: list[str], *, session: WriteSession) -> dict:
-    """Add tags, keeping the existing ones. No manifest: the inverse is `remove_tags`."""
+    """Add tags, keeping the existing ones. No manifest: the `undo_call` restores the old list
+    with `set_tags(..., force=True)`."""
     return _tag_op("add", item_key, tags, session=session)
 
 
@@ -932,7 +935,7 @@ def _verify_note(store: Catalogue, note_key: str | None, parent_item_key, action
     was not created" and "it landed on the wrong parent", and cannot catch "the body is
     not what I sent".
 
-    That gap lines up with the one `journal.py` already documents: `write_note(action=
+    That gap lines up with the one `write_note`'s docstring documents: `write_note(action=
     "update")` does not capture the previous body either, so an update is the one note
     operation with neither a verification of its result nor an undo of its effect. Worth
     knowing before trusting one.
@@ -1036,11 +1039,11 @@ def _annotation_preflight(
 ) -> dict:
     """Shape checks for an annotation write, before Zotero is touched.
 
-    Returns the `fields` dict to send. Deliberately NOT routed through
-    `_create_preflight`: that one mandates `title` and runs a title/DOI/ISBN duplicate
-    check, and both are wrong here. An annotation has no title -- Zotero rejects the
-    field outright on this item type -- and two highlights of the same sentence in two
-    colours are a normal thing to want, not a duplicate to refuse.
+    Returns the `fields` dict to send. Deliberately NOT routed through `_create_preflight`: that
+    one mandates `title`, and `create_item` follows it with a title/DOI/ISBN duplicate check;
+    both are wrong here. An annotation has no title -- Zotero rejects the field outright on this
+    item type -- and two highlights of the same sentence in two colours are a normal thing to
+    want, not a duplicate to refuse.
     """
     if annotation_type not in ANNOTATION_TYPES:
         raise WriteBlocked(
@@ -1298,8 +1301,8 @@ def _trash_op(
 ) -> dict:
     """The shared body of trash_items and restore_items.
 
-    They differ in exactly three things -- the endpoint, the state they aim for, and
-    the count field the plugin names -- so the gates are written once. Two copies
+    They differ in exactly three things -- the op name, the endpoint, and the state
+    they aim for -- so the gates are written once. Two copies
     would be two places for the preconditions to drift, which is the defect that
     motivated this package.
     """

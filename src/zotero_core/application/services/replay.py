@@ -1,10 +1,10 @@
 """Reading the write journal, and replaying an inverse.
 
-NAMED `replay`, NOT `undo`, and that is not cosmetic: `write/__init__` re-exports the
-`undo` FUNCTION, which binds that name on the package and makes a module of the same name
-permanently unreachable -- `import zotero_core.application.undo` silently hands back the
-function, with an AttributeError on first use. The public verb keeps the good name; the
-module takes a different one.
+NAMED `replay`, NOT `undo`, and that is not cosmetic: the public verb is `undo`, and a
+package that re-exports the `undo` FUNCTION binds that name on the package, making a module
+of the same name permanently unreachable -- `import zotero_core.application.undo` would
+silently hand back the function, with an AttributeError on first use. Nothing re-exports it
+today; the module name keeps it that way. The public verb keeps the good name.
 
 WHAT IT READS
 -------------
@@ -38,7 +38,7 @@ reason rather than fail obscurely:
                         the undo cannot be written before the first half runs.
   unknown verb          a manifest from an older or newer version of this package.
 
-`REPLAYABLE` is deliberately a subset of the write surface: it holds the verbs that
+`_replayable_verbs()` is deliberately a subset of the write surface: it holds the verbs that
 reverse another verb, not every verb. `trash_items` is here because it reverses
 `restore_items`; `delete_collection` is NOT, because undoing a deletion by deleting
 something is never right.
@@ -98,7 +98,8 @@ class Entry:
 
 def _replayable_verbs() -> dict[str, Callable[..., dict]]:
     """The whitelist. Imported lazily so this module stays importable without a live
-    Zotero, and so `application/__init__` can export `undo` without a circular import."""
+    Zotero, and so the verbs modules are not a hard import of this one (the write-spine
+    contract puts replay above them)."""
     from zotero_core.application.services import collections as coll
     from zotero_core.application.services import verbs
 

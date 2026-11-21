@@ -1,4 +1,4 @@
-"""Write use cases: the verbs, their gates, and the undo that replays them.
+"""Use cases: the read facade, the write verbs, their gates, and the undo that replays them.
 
 Empty by convention -- nothing is re-exported from a layer package. Importing any
 `zotero_core.application.*` module executes this file first, so a re-export here would put

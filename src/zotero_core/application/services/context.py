@@ -209,7 +209,7 @@ class ZoteroContext:
     ) -> dict:
         """Is this already in the library? Answerable WITHOUT attempting a write.
 
-        The logic is unchanged -- it is the same gate `write.verbs.create_item` runs.
+        The logic is unchanged -- it is the same gate `application.services.verbs.create_item` runs.
         What is new is that it can be asked. Until now the only way to reach a verdict
         was to attempt a create and read it out of the refusal, so "check before you
         add" cost a write attempt.
@@ -278,9 +278,9 @@ class ZoteroContext:
         """WHAT is in the trash, each with the date it was deleted.
 
         The companion to `trash_count`, and the reason it exists: a count alone cannot answer
-        "which of these did I trash in 2024", and trashed rows are reachable through no other
-        read in this package -- they are excluded from `search.items` and belong to no
-        collection.
+        "which of these did I trash in 2024", and no other read lists them all --
+        they are excluded from `search.items` and from every count. `collection_items(
+        include_trashed=True)` and `get_item` reach them one at a time.
         """
         items, read_mode = self.items.trashed_items()
         return rows(

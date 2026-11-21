@@ -6,7 +6,7 @@ cookjohn's plugin is itself an MCP server (registered as `zotero-plugin`), so it
 fair to ask what a second one buys. Two things, and they are the two that made this
 package necessary in the first place:
 
-  * **cookjohn has no delete verb at all.** Trash and restore live on `linker/`, which
+  * **cookjohn has no item delete verb.** Trash and restore live on `linker/`, which
     speaks plain HTTP and no MCP. An agent that wanted to remove an item had to drive
     `uv run python` one-liners -- which is how this adapter got commissioned.
   * **cookjohn's tools are ungated.** `write_tag` action='set' wipes every tag,
@@ -14,13 +14,14 @@ package necessary in the first place:
     takes a `deleteItems` boolean. Reached directly, an agent gets all three with no
     precondition, no journal, and no read-back.
 
-So this adapter is deliberately NOT a second transport. It is the same gates the CLI
-and the Python callers get, and it adds nothing of its own: no verb here is
-implemented locally, and the transport choice stays where `application/services/verbs.py` put it.
+So this adapter is deliberately NOT a second transport. It is the same gates the CLI and the
+Python callers get, and it adds nothing of its own: no write verb is implemented locally (only
+`preflight` and the journal listing are built here), and the transport choice stays where
+`application/services/verbs.py` put it.
 
 WHAT IT DOES NOT EXPOSE, AND WHY
 --------------------------------
-**No read tools.** `zotero_core.infrastructure` owns reads, and the sibling adapter
+**No read tools.** `zotero_core.infrastructure` owns reads, and the `verbs` module
 docstring's rule is that wrapping them "would create a second answer to what is in the
 library, which is the exact failure this package exists to end". `read_mcp` serves that
 half, and `mcp_server` registers both tables as one server.
@@ -43,23 +44,22 @@ test asserting no schema ships `force` defaulted to True.
 WHY A TABLE INSTEAD OF core's IF-CHAIN
 --------------------------------------
 The pre-merge read server (`core/mcp_server.py`, since replaced by `read_mcp.py`) listed
-its tools in `list_tools` and dispatched them in an if-chain. Everything else here still
-mirrors that shape -- `run`, `main`, the `@server.list_tools()` / `@server.call_tool()`
-pair, the stdio transport, the `InitializationOptions` block, and the error envelope --
-which is why roughly half of `main()` is duplicated between the two adapters today. The
-dispatch is the one deviation: past a dozen tools the schema and the call site are two lists
+its tools in `list_tools` and dispatched them in an if-chain. The bootstrap that shape
+needed (`list_tools` / `call_tool`, the stdio transport, `InitializationOptions`) is shared
+in `mcp_runtime.run_stdio`; each adapter supplies only its `render_call`. The dispatch is
+the one deviation: past a dozen tools the schema and the call site are two lists
 that have to agree about every name, and a table makes them one list. That is the same
 argument `find_key` won in `cookjohn.py` -- two copies of one fact is the defect this
-package was built to end -- and it is also what keeps `call_tool` under ruff's
+package was built to end -- and it is also what keeps `call_writes` under ruff's
 complexity ceiling.
 
 `mcp` IS NOT A DEPENDENCY OF THE WRITE PATH
 ------------------------------------------
-It is imported inside `main()` and pinned behind the `mcp` extra. `dependencies = []` is
-what this protects: `omni-rag` imports the read path inside its ARC entrypoints, so making
-`mcp` a hard dependency would put an async runtime in the import path of every consumer
-that only wants to read a catalogue. `.importlinter` enforces it -- every module except
-this one and its sibling adapter is forbidden from importing `mcp`.
+It is imported inside `mcp_runtime.run_stdio()` and pinned behind the `mcp` extra.
+`dependencies = []` is what this protects: `omni-rag` imports the read path inside its ARC
+entrypoints, so making `mcp` a hard dependency would put an async runtime in the import path
+of every consumer that only wants to read a catalogue. `.importlinter` enforces it -- `application`,
+`infrastructure` and `domain` are forbidden from importing `mcp`; only `interfaces` may.
 """
 
 from __future__ import annotations
@@ -195,9 +195,8 @@ def preflight(item_keys: list[str] | None = None, *, session: WriteSession) -> d
     "cookjohn is up and linker is not" means metadata writes work and trash does not,
     and an agent deciding what to attempt needs both halves.
 
-    The key resolution reuses `check_keys` and `require_items`, which `__init__`
-    exports for exactly this purpose ("gates, exposed so a caller can pre-flight
-    without writing"). Nothing here mutates anything.
+    The key resolution reuses `check_keys` and `require_items` from
+    `application/services/verbs.py`. Nothing here mutates anything.
     """
     # NOT built by `results.ok()`, deliberately, and this is the one place that is the
     # right call. `ok()` hardcodes `"ok": True` because it is a SUCCESS envelope — it says

@@ -23,9 +23,12 @@ skimming manifests. What gets one:
 
     trash / restore          the trash flag
     metadata update          the previous value of every field being written
-    tag set / creator replace  the entire previous list (these REPLACE, not merge)
-    collection delete/rename   the name, parent, and membership
-    remove items from collection  the membership being removed
+    tag set / tag remove / creator replace  the entire previous list (set and replace
+                             REPLACE, not merge)
+    note update              the note's title and parent (not its body)
+    collection delete        the name, parent, and membership
+    collection rename/move   the name and parent
+    remove or move items between collections  the membership being changed
 
 Creates and pure additions (`add_tags`, `add_items_to_collection`) do not, because
 the inverse of an addition is a removal the caller can already express.
@@ -107,8 +110,8 @@ def copy_database(dest_dir: str | None, db_path) -> dict:
     every unrelated change made since it was taken.
 
     `dest_dir=None` resolves `DEFAULT_JOURNAL_DIR` here, exactly as `write_manifest`
-    does: every verb passes its own `journal_dir` (default None) straight through, and the
-    test fixture's redirect of the constant must cover the database copy too.
+    does. Verbs reach this through `FileJournal.copy_database`, which substitutes the
+    journal's own `default_dir` first.
     """
     dest_dir = dest_dir or DEFAULT_JOURNAL_DIR
     os.makedirs(dest_dir, exist_ok=True)

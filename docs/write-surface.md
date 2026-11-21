@@ -61,9 +61,9 @@ read-write. How this came to be one package: `docs/history/package-structure.md`
 
 | | verbs | transport |
 |---|---|---|
-| **create** | `create_item`, `link_attachment`, `import_attachment`, `write_note`, `create_collection` | cookjohn + linker |
+| **create** | `create_item`, `link_attachment`, `import_attachment`, `write_note`, `create_annotation`, `create_collection` | cookjohn + linker |
 | **read** | *not here* — `zotero_core.infrastructure` owns reads and is already correct | core |
-| **update** | `update_metadata`, `add_tags`, `remove_tags`, `set_tags`, `replace_creators`, `write_note(action=…)`, `update_collection`, `add_items_to_collection`, `remove_items_from_collection` | cookjohn |
+| **update** | `update_metadata`, `add_tags`, `remove_tags`, `set_tags`, `replace_creators`, `write_note(action=…)`, `update_collection`, `add_items_to_collection`, `remove_items_from_collection`, `move_items_between_collections` | cookjohn |
 | **delete** | `trash_items` / `restore_items`, `delete_collection` | linker + cookjohn |
 
 Every result carries a `transport` field, so the choice is *invisible in the
@@ -88,19 +88,19 @@ metadata is refused (`paper_unresolved`). This replaced ZotLink, whose generic s
 bot walls ("Client Challenge", "Verifying your browser | OpenReview") as papers.
 
 Every verb above, one tool each (`zotero_trash_items`, `zotero_set_tags`, …), plus
-`zotero_write_preflight` — which probes both plugins and optionally resolves keys
-without writing. The `zotero_` prefix is not decoration: cookjohn's own MCP registers
+`zotero_list_undo` and `zotero_undo` (the journal), and `zotero_write_preflight` — which
+probes both plugins and optionally resolves keys without writing. The `zotero_` prefix is not decoration: cookjohn's own MCP registers
 `write_item`, `write_note`, `write_metadata` and `create_collection` under those bare
 names, and an agent's tool list has to be unambiguous about which surface is gated.
 
 The adapter implements no verb of its own. It is the same gates, and it exists because
-cookjohn's MCP **has no delete verb at all** — trash and restore live on `linker/`,
+cookjohn's MCP **has no item delete verb** (only `delete_collection`) — trash and restore live on `linker/`,
 which speaks plain HTTP — so removing an item meant driving `uv run python` one-liners.
 
 Three things it deliberately does not expose:
 
-- **reads** — `zotero_core.infrastructure` owns them and the `zotero-core` server already
-  serves them. A second answer to "what is in the library" is the failure this
+- **reads** — `zotero_core.infrastructure` owns them and the same `zotero` server already
+  serves them from `read_mcp`'s table. A second answer to "what is in the library" is the failure this
   package exists to end.
 - **`store` / `linker` / `cookjohn`** — injection seams. As tool parameters they would
   let a caller aim the write path at an arbitrary URL.
@@ -114,9 +114,9 @@ has the gate exposes it. A `WriteBlocked` comes back as `as_dict()` — `{"ok": 
 "code", "reason", "detail"}` — so a caller branches on `code` instead of parsing a
 traceback.
 
-`mcp` is behind the extra and imported inside `main()`, never at module level. That is
+`mcp` is behind the extra and imported inside `mcp_runtime.run_stdio()`, never at module level. That is
 the same pin core uses (`mcp>=1.26.0,<2` — 2.0.0 removed `@server.list_tools()`), and
-`.importlinter` forbids every other module from importing it, because `dependencies = []`
+`.importlinter` forbids `application`, `infrastructure` and `domain` from importing it, because `dependencies = []`
 is the promise this package makes — `omni-rag` imports it inside ARC entrypoints, where an
 async runtime pulled in by a tag verb is a real cost.
 
@@ -169,8 +169,9 @@ Three preconditions are worth calling out:
 ## Undo
 
 Operations that overwrite or remove something write a JSON **manifest** to
-`/tmp/zotero-write-journal` first: the prior state plus a literal call that reverses
-it. Creates and pure additions do not, because the inverse of an addition is a
+`/tmp/zotero-write-journal` first: the prior state plus, where one can be
+expressed, a literal call that reverses it (a note update has none, nor does a metadata
+write that only adds fields). Creates and pure additions do not, because the inverse of an addition is a
 removal the caller can already express.
 
 This is deliberately not a database copy, which is what calibre-core does.
@@ -203,7 +204,7 @@ fixture so post-write verification is exercised for real rather than mocked into
 agreeing. An autouse fixture redirects every default and makes `urlopen` raise, so a
 test that forgets to inject cannot reach the real library.
 
-The liveness stub is autouse for a specific reason: calibre-core's GUI gate read real
+The liveness stub, which the `session` fixture passes in (it is not autouse), exists for a specific reason: calibre-core's GUI gate read real
 process state, and 6 of its tests failed the moment Calibre was opened. A gate that
 consults a running application makes that application a test fixture — and here the
 sense is inverted, so without the stub the suite would pass only while Zotero happens

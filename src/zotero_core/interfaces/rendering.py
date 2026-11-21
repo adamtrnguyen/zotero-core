@@ -12,9 +12,9 @@ were not identical, and the difference was load-bearing rather than cosmetic:
 
 `default=str` is what stops an unexpected type raising inside the serialiser. Only the write
 adapter had it — so **an un-serialisable value killed the read adapter and was survived by
-the write one**, from the same payload. `_render`'s own docstring explains exactly why the
-fallback matters ("falling back to `str` degrades one field; raising here would drop the
-whole response and tell the caller nothing") and the other two surfaces never got it.
+the write one**, from the same payload. The fallback matters because falling back to `str`
+degrades one field, while raising here would drop the whole response and tell the caller
+nothing.
 
 `to_jsonable` handles the shapes this package returns -- dataclasses, tuples, nested dicts.
 `default=str` covers what it cannot know about: `detail` on a `WriteBlocked` is whatever the

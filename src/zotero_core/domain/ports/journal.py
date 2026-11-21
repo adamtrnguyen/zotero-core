@@ -1,6 +1,6 @@
 """The audit trail a write leaves behind, as the application sees it.
 
-Every mutating verb records what it is about to change BEFORE it changes it, so an undo
+Every verb that overwrites or removes something records it BEFORE it changes it, so an undo
 has something to replay from. That is an application obligation — the verb decides a
 manifest is owed — but writing it is filesystem I/O, which is not. This port is the seam.
 

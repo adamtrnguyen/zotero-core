@@ -277,7 +277,7 @@ _COLLECTION_KEY_PROP = {
     "id, not a key.",
 }
 
-# Repeated on every tool whose answer is keyed by an attachment, because the parent/attachment
+# Repeated on the reader, annotation and annotation-search tools, because the parent/attachment
 # mix-up is the commonest wrong call and a tool description is the one place it is always seen.
 _ATTACHMENT_FOOTER = (
     " Keys: annotations, reader positions and zotero://open-pdf take the ATTACHMENT key; "
@@ -479,9 +479,9 @@ TOOLS: tuple[_ToolSpec, ...] = (
         verb=get_zotero_trash_items,
         description=(
             "WHAT is in the trash: key, title, item type and the date each was deleted, "
-            "newest first. Trashed items are reachable through no other read — they are "
-            "excluded from search and belong to no collection — so this is the only way to "
-            "answer 'what did I delete, and when'."
+            "newest first. Trashed items are excluded from search and from collection "
+            "listings unless include_trashed=true — so this is the only way to list them all "
+            "and answer 'what did I delete, and when'."
         ),
     ),
     _ToolSpec(

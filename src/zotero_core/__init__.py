@@ -7,8 +7,10 @@ Read and write, behind the layers `.importlinter` enforces (contract `layers`):
     infrastructure/  sqlite, bridge, BBT, transports     the adapters
     interfaces/      cli, MCP server, factory            the only layer that imports mcp
 
-One package, because every write gate is a read: writes depend on reads, reads never on
-writes, and that direction is a layer contract. Why the read and write packages merged:
+One package, because every write gate is a read: writes reach reads only through domain
+ports (the `layers` contract puts infrastructure, where the sqlite reads live, above
+application, so the verbs cannot import an adapter). No contract stops a read adapter
+importing a verb. Why the read and write packages merged:
 docs/history/package-structure.md.
 
 WHAT THIS MODULE EXPORTS

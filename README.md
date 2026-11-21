@@ -4,7 +4,8 @@
 in one versioned package.
 
 Zotero 9, local only — no Web API, no Zotero cloud. Attachments sync to the NAS via
-WebDAV; everything here talks to the desktop app on this machine.
+WebDAV; everything here talks to the desktop app on this machine, except paper resolution
+and PDF download, which fetch from arXiv, doi.org and the paper's own page.
 
 ```
 src/zotero_core/
@@ -129,10 +130,11 @@ misspelled argument cannot silently hand back the default.
 Read tools, generated from the table rather than retyped
 (`[t.name for t in read_mcp.TOOLS]`):
 
-`get_zotero_window_state`, `get_zotero_active_reader`, `get_zotero_open_readers`, `get_zotero_annotations`, `resolve_zotero_pdf`, `get_zotero_sources`, `get_zotero_item`, `check_zotero_duplicate`, `list_zotero_pdfs`, `get_zotero_trash_count`, `get_zotero_collections`, `get_zotero_collection_items`, `get_zotero_item_collections`, `find_zotero_collections`, `search_zotero_items`, `search_zotero_annotations`, `search_zotero_fulltext`, `get_zotero_attachment_text`, `list_zotero_libraries`, `ping_zotero`.
+`get_zotero_window_state`, `get_zotero_active_reader`, `get_zotero_open_readers`, `get_zotero_annotations`, `resolve_zotero_pdf`, `get_zotero_sources`, `get_zotero_item`, `check_zotero_duplicate`, `list_zotero_pdfs`, `get_zotero_trash_count`, `get_zotero_tags`, `get_zotero_items_with_tag`, `get_zotero_trash_items`, `get_zotero_collections`, `get_zotero_collection_items`, `get_zotero_item_collections`, `find_zotero_collections`, `search_zotero_items`, `search_zotero_annotations`, `search_zotero_fulltext`, `get_zotero_attachment_text`, `list_zotero_libraries`, `ping_zotero`.
 
-Point either adapter somewhere else with `ZOTERO_CORE_DB`, `ZOTERO_CORE_BRIDGE_URL`,
-`ZOTERO_CORE_BBT_URL`, the MCP counterpart of the CLI's `--db`.
+Point the read adapter somewhere else with `ZOTERO_CORE_DB`, `ZOTERO_CORE_BRIDGE_URL`,
+`ZOTERO_CORE_BBT_URL`, the MCP counterpart of the CLI's `--db`; the write adapter reads no
+environment variable.
 
 **Search** (`infrastructure/sqlite/search.py`) is **fuzzy by default**.
 Zotero's own search is substring-only: `Langevan Dynmaics` returns **zero** results there
@@ -161,4 +163,4 @@ just fix     # opt-in fixers: ruff check --fix, then ruff format
 
 `just qa` runs every check at once and names every failure; it never rewrites files. The
 pre-commit hooks run the ruff fixers on commit and `just qa` on push (`uvx pre-commit install`).
-`ruff format` keeps `__all__` grouped by CRUD concern (`# noqa: RUF022`); it does not sort lists.
+`__all__` in `src/zotero_core/__init__.py` is grouped by CRUD concern by hand; no selected rule sorts it.

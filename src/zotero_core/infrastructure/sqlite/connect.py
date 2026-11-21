@@ -26,8 +26,6 @@ from pathlib import Path
 from zotero_core.domain.read_mode import ReadMode
 
 
-# Zotero's own user library. Group libraries get their own ids; every query in this layer
-# is scoped, because an unscoped one silently mixes a group library into a personal count.
 class ZoteroReadError(RuntimeError):
     """The database could not be opened read-only, or is not where we were told.
 
@@ -39,6 +37,8 @@ class ZoteroReadError(RuntimeError):
     """
 
 
+# Zotero's own user library. Group libraries get their own ids; every query in this layer
+# is scoped, because an unscoped one silently mixes a group library into a personal count.
 USER_LIBRARY_ID = 1
 
 DEFAULT_BUSY_TIMEOUT_MS = 5000

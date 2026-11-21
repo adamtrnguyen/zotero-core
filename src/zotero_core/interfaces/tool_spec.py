@@ -18,7 +18,7 @@ no `mcp`, so that contract is unaffected either way.
 
 `ToolSpec` (read) and `WriteToolSpec` (write) rather than one class with an optional field:
 a read tool has no transport, and giving it one defaulted to `"cookjohn"` would state
-something false about every one of the twenty.
+something false about every read tool.
 """
 
 from __future__ import annotations
@@ -32,8 +32,9 @@ from typing import Any
 class ToolSpec:
     """One tool: its name, the verb it calls, and the arguments it accepts.
 
-    `verb` is the real function, not a wrapper, and every argument is passed by KEYWORD --
-    so there is no per-verb adapter that can drift from the schema.
+    On the write side `verb` is usually the real function; read verbs are thin keyword
+    wrappers over `ZoteroContext` methods. Every argument is passed by KEYWORD -- so there is
+    no per-verb adapter that can drift from the schema.
     """
 
     name: str
@@ -59,7 +60,7 @@ class WriteToolSpec(ToolSpec):
     third.
 
     `"both"` is preflight, which probes each separately on purpose; `"none"` is a verb that
-    touches no plugin at all.
+    calls no plugin itself (`zotero_undo` is `"none"`, but the verb it replays uses one).
     """
 
     transport: str = "cookjohn"

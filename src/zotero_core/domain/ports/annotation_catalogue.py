@@ -1,8 +1,9 @@
 """Annotations, and the PDF attachment they hang off.
 
 Separate from `Catalogue` because these are a different noun read from different tables, and
-because the write path never touches them: nothing in `application/services/` annotates. A
-port earns its place by having a consumer, and this one's consumer is the read facade.
+because the one write that makes annotations (`verbs.create_annotation`) does not read through
+this port. A port earns its place by having a consumer, and this one's consumer is the read
+facade.
 """
 
 from __future__ import annotations

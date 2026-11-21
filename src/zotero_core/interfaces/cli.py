@@ -20,8 +20,8 @@ def main(argv: list[str] | None = None) -> int:
     # Through the composition root, not by constructing the facade: `ZoteroContext` takes
     # ports now, and deciding which real adapters those are is `factory`'s job. The three
     # arguments a caller actually varies -- `--db`, `--bridge-url`, `--bbt-url` -- are
-    # unchanged, because they are the reason this CLI could always be pointed elsewhere and
-    # the MCP adapter could not.
+    # unchanged, because they are how this CLI is pointed elsewhere (the MCP adapter uses
+    # ZOTERO_CORE_DB / _BRIDGE_URL / _BBT_URL).
     ctx = build_context(
         bridge_url=args.bridge_url,
         zotero_db_path=args.db,

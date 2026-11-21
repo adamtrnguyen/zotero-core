@@ -1,8 +1,9 @@
 """The zotero-bridge payload: what the Zotero window is showing right now.
 
-Every type here is built by `from_bridge` from the JSON at
-`:23119/zotero-bridge/window-state`, and every one accepts BOTH camelCase and snake_case
-because the plugin has emitted both. `WindowState.raw` keeps the untransformed payload.
+Every type here except `ReaderContext` is built by `from_bridge` from the JSON at
+`:23119/zotero-bridge/window-state`, and every one accepts camelCase, and snake_case for each
+field except `WindowState`'s section names, because the plugin has emitted both.
+`WindowState.raw` keeps the untransformed payload.
 
 That tolerance is why these sit apart from `models.py`: it is anti-corruption for one HTTP
 contract, not a description of Zotero. They are live GUI state — an item selected here has

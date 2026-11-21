@@ -50,8 +50,9 @@ from zotero_core.infrastructure.sqlite.connect import (
     open_readonly,
 )
 
-# Deep enough that no real library reaches it (the deepest here is 3), shallow enough
-# that a cycle terminates. Reported rather than silently truncated -- see `truncated`.
+# Deep enough that no real library reaches it (the deepest here is 3); it bounds
+# pathological depth only -- a cycle is unreachable from the NULL-parent anchor and is never
+# what MAX_DEPTH stops. Reported rather than silently truncated -- see `truncated`.
 MAX_DEPTH = 32
 
 PATH_SEPARATOR = " > "

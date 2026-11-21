@@ -47,7 +47,7 @@ def require_zotero(
 ) -> dict:
     """Refuse unless Zotero is running with the plugins this operation needs.
 
-    Returns {"zotero": ..., "linker": ..., "cookjohn": ...} for whatever was probed,
+    Returns {"linker": ..., "cookjohn": ...} for whichever transports were probed,
     so the result of a write can record which versions performed it.
     """
     info: dict = {}

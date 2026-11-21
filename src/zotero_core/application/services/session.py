@@ -49,8 +49,8 @@ class WriteSession:
 
     def require(self, *needs: str) -> dict:
         # Imported here rather than at module scope: `liveness` imports nothing from this
-        # module, but keeping the edge out of the import graph entirely is what lets the
-        # spine contract order these two without a cycle.
+        # module, and `session` is not on the write-spine contract, so the deferral orders
+        # nothing; it only keeps liveness out of this module's import-time graph.
         from zotero_core.application.services.liveness import require_zotero
 
         return require_zotero(

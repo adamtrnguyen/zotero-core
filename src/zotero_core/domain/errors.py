@@ -35,7 +35,7 @@ class Reason:
     DUPLICATE_ITEM = "duplicate_item"
     # a URL with no scholarly metadata behind it, or a bot wall in front of it
     PAPER_UNRESOLVED = "paper_unresolved"
-    # destructive-by-replacement — see `writes.set_tags` / `replace_creators`
+    # destructive-by-replacement — see `verbs.set_tags` / `verbs.replace_creators`
     REFUSING_TO_REPLACE = "refusing_to_replace"
     REFUSING_CASCADE_DELETE = "refusing_cascade_delete"
     FILE_NOT_FOUND = "file_not_found"
