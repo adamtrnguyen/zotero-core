@@ -39,16 +39,24 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
+    root_common = argparse.ArgumentParser(add_help=False)
+    root_common.add_argument("--bridge-url", default=DEFAULT_BRIDGE_URL)
+    root_common.add_argument("--db", default=str(DEFAULT_ZOTERO_DB), type=Path)
+    root_common.add_argument("--bbt-url", default=DEFAULT_BBT_RPC_URL)
+    root_common.add_argument("--pretty", action="store_true")
+
+    # Subparsers use SUPPRESS so flags passed BEFORE the subcommand (`zotero-core --db X item K`)
+    # are not overwritten by subparser defaults, while flags AFTER the subcommand still override.
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--bridge-url", default=DEFAULT_BRIDGE_URL)
-    common.add_argument("--db", default=str(DEFAULT_ZOTERO_DB), type=Path)
-    common.add_argument("--bbt-url", default=DEFAULT_BBT_RPC_URL)
-    common.add_argument("--pretty", action="store_true")
+    common.add_argument("--bridge-url", default=argparse.SUPPRESS)
+    common.add_argument("--db", default=argparse.SUPPRESS, type=Path)
+    common.add_argument("--bbt-url", default=argparse.SUPPRESS)
+    common.add_argument("--pretty", action="store_true", default=argparse.SUPPRESS)
 
     parser = argparse.ArgumentParser(
         prog="zotero-core",
         description="Read-only Zotero catalogue and window state",
-        parents=[common],
+        parents=[root_common],
     )
 
     sub = parser.add_subparsers(dest="command", required=True)

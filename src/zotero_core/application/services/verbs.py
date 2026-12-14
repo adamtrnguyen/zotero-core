@@ -36,15 +36,9 @@ Two of cookjohn's tools destroy data as a side effect of setting data:
   `write_tag` action='set'        replaces every tag on the item
   `write_metadata` creators=[...]  replaces every creator on the item
 
-calibre-core carries the scar from exactly this shape: `calibredb set_metadata
---field identifiers:` REPLACES the identifier set, and using it to add an ISBN
-silently deleted book 256's `zotero` identifier -- the link to its Zotero item.
-Nothing in the output announced the loss. So `add_tags` and `remove_tags` are the
-normal path (they read the live tag list for their gates and verification, and send only
-the tags to add or remove); `set_tags` and
-`replace_creators` exist, are separately named, and refuse without `force=True`.
-Naming them separately is the point: dropping a value should be a decision, not a
-side effect of setting a different one.
+So `add_tags` and `remove_tags` are the normal additive/subtractive path; `set_tags` and
+`replace_creators` are separately named and refuse without `force=True` so dropping values
+is always an explicit decision. History: docs/history/write-verification.md.
 """
 
 from __future__ import annotations
@@ -762,26 +756,15 @@ def _verify_tags(
     )
 
 
-def _tag_op(
-    action: str,
-    item_key: str,
-    tags: list[str],
-    *,
-    force: bool = False,
-    journal_dir: str | None = None,
-    session: WriteSession,
-) -> dict:
-    check_keys([item_key])
-    if not tags:
+def _check_tag_gates(
+    action: str, item_key: str, tags: list[str], was: tuple[str, ...], force: bool
+) -> None:
+    if action == "set" and not tags and not was:
         raise WriteBlocked(
             Reason.NOTHING_TO_DO,
-            f"no tags given — refusing a no-op {action}",
+            f"{item_key} already has no tags — refusing a no-op set",
             {"item_key": item_key},
         )
-    info = session.require("cookjohn")
-    require_items(session.store, [item_key])
-    was = session.store.item_tags([item_key])[item_key]
-
     if action == "set" and not force:
         raise WriteBlocked(
             Reason.REFUSING_TO_REPLACE,
@@ -806,6 +789,28 @@ def _tag_op(
             f"{item_key} carries none of {sorted(set(tags))} — refusing a no-op write",
             {"item_key": item_key, "current_tags": list(was)},
         )
+
+
+def _tag_op(
+    action: str,
+    item_key: str,
+    tags: list[str],
+    *,
+    force: bool = False,
+    journal_dir: str | None = None,
+    session: WriteSession,
+) -> dict:
+    check_keys([item_key])
+    if not tags and action != "set":
+        raise WriteBlocked(
+            Reason.NOTHING_TO_DO,
+            f"no tags given — refusing a no-op {action}",
+            {"item_key": item_key},
+        )
+    info = session.require("cookjohn")
+    require_items(session.store, [item_key])
+    was = session.store.item_tags([item_key])[item_key]
+    _check_tag_gates(action, item_key, tags, was, force)
 
     manifest = None
     if action in ("set", "remove"):

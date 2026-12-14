@@ -228,15 +228,8 @@ class ZoteroItemStore:
         )
 
     # ----------------------------------------------------------------------
-    # prior state, for writes that overwrite rather than add
-    #
-    # Two of cookjohn's write tools REPLACE a whole collection of values rather
-    # than merging: `write_tag` action='set', and `write_metadata`'s `creators`
-    # array. calibre-core has the scar from exactly this shape -- a plain
-    # identifier write replaced the whole set and silently deleted book 256's
-    # `zotero` identifier, which was the link to its Zotero item. Nothing in the
-    # output announced the loss. So a caller about to replace has to be able to see
-    # what is there first, and the write path has to be able to record it.
+    # prior state, for writes that replace rather than merge (`set_tags`,
+    # `replace_creators`). History: docs/history/write-verification.md.
     # ----------------------------------------------------------------------
 
     def item_tags_with_mode(

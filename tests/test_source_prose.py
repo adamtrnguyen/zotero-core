@@ -24,8 +24,11 @@ DATE = re.compile(r"\b(19|20)\d\d-\d\d(-\d\d)?\b")
 EMOJI = re.compile("[\U0001f300-\U0001faff\u26a0\u26d4\u2705\u274c]")
 NARRATIVE = re.compile(
     r"\b(used to|previously|formerly|originally|until recently|turned out|incident"
-    r"|post-?mortem|hotfix)\b",
+    r"|post-?mortem|hotfix|book 256)\b",
     re.IGNORECASE,
+)
+STALE_PATHS = re.compile(
+    r"(?:(?<![\w/])(?:read|write)/[a-z_]+\.py|\bread\.connect\b|\b(?:read|write)_mcp\.main\b)"
 )
 
 
@@ -82,3 +85,8 @@ def test_no_docstring_or_comment_tells_a_history():
     assert not found, (
         f"what the code USED to do belongs in docs/history, not beside the code: {found}"
     )
+
+
+def test_no_docstring_or_comment_cites_stale_pre_ddd_paths():
+    found = _offenders(STALE_PATHS)
+    assert not found, f"stale module path in src prose (move history to docs/history): {found}"

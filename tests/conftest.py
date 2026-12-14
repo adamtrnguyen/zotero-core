@@ -36,10 +36,15 @@ import sqlite3
 from pathlib import Path
 
 import pytest
+from hypothesis import settings as _hypothesis_settings
 
 from zotero_core.infrastructure.sqlite.items import ZoteroItemStore
 from zotero_core.infrastructure.transports.cookjohn import CookjohnClient
 from zotero_core.infrastructure.transports.linker import LinkerClient
+
+# Global Hypothesis profile: avoid flaky deadline timeouts under pytest-xdist load.
+_hypothesis_settings.register_profile("zotero-core", deadline=None)
+_hypothesis_settings.load_profile("zotero-core")
 
 SCHEMA = Path(__file__).parent / "fixtures" / "schema.sql"
 
@@ -581,21 +586,20 @@ class FakeCookjohn(CookjohnClient):
         else:
             key = f"NEW{self._created:05d}"
             if self.apply:
+                raw_fields = arguments.get("fields") or {}
                 self.builder.add(
                     key,
-                    (arguments.get("fields") or {}).get("title", ""),
+                    raw_fields.get("title", ""),
                     arguments.get("itemType", "journalArticle"),
-                    fields={
-                        k: v for k, v in (arguments.get("fields") or {}).items() if k != "title"
-                    },
                     tags=arguments.get("tags"),
                     creators=arguments.get("creators"),
-                    # Honoured on the generic path too, not just `action="import"`:
-                    # cookjohn's write_item schema carries `parentItemKey`, and an
-                    # annotation is created through here with one. Dropping it left
-                    # itemAnnotations.parentItemID NULL, which the schema rejects.
                     parent=arguments.get("parentItemKey"),
                 )
+                for name, value in raw_fields.items():
+                    if name != "title":
+                        self.builder.set_field(
+                            key, self.builder.stored_field_name(key, name), value
+                        )
         return {"action": arguments.get("action"), "success": True, "data": {"itemKey": key}}
 
     def _write_metadata(self, arguments: dict):

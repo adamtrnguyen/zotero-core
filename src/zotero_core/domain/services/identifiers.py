@@ -1,12 +1,9 @@
 """Normalising the identifiers two records are matched on.
 
-Pure `re`, no database -- they were in `read/duplicates.py` only because that is the one
-place that used them, and they are publicly re-exported from the package root, so they were
-already part of the API while living in the SQL layer.
+Pure `re`, no database — shared by the duplicate checker and re-exported from the package
+root (`clean_doi`, `clean_isbn`). History: docs/history/identity-and-normalisation.md.
 
-`clean_doi` matters most: translators emit the same DOI three ways (bare,
-`https://doi.org/...`, `doi:...`), and a duplicate check that compared them literally would
-miss two thirds of real matches.
+`clean_doi` normalises bare, URL, and `doi:` forms so equivalent DOIs compare equal.
 """
 
 from __future__ import annotations

@@ -137,3 +137,13 @@ and its "Where it lives" section read:
     already stale — it said all mutation goes through cookjohn, untrue since `linker/`
     shipped write endpoints, and never true for linked attachments, which cookjohn
     cannot create at all.
+
+## Why replacement writes (`set_tags`, `replace_creators`) require `force=True`
+
+Moved out of `application/services/verbs.py` and `infrastructure/sqlite/items.py`.
+`calibre-core` carries the scar from `calibredb set_metadata --field identifiers:`,
+which replaced the whole identifier set and silently deleted book 256's `zotero`
+identifier — the link to its Zotero item — with nothing in the output announcing the
+loss. Cookjohn's `write_tag(action='set')` and `write_metadata(creators=...)` have the
+same full-replacement semantics, so `set_tags` and `replace_creators` are named
+explicitly, require `force=True`, and journal the prior list before mutating.
