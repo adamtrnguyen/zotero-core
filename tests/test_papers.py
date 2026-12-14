@@ -255,3 +255,55 @@ def test_resolve_previews_and_checks_duplicates_without_writing(session):
     assert preview["duplicate_check"]["verdict"] == "ok"
     save_paper(URL, attach_pdf=False, session=session)
     assert resolve_paper(URL, session=session)["duplicate_check"]["verdict"] == "block"
+
+
+@pytest.mark.parametrize("bad_url", ["file:///etc/passwd", "ftp://example.org/a.pdf", "/rel.pdf"])
+def test_non_http_urls_are_refused_by_get_and_download_pdf(bad_url):
+    resolver = WebPaperResolver()
+    with pytest.raises(WriteBlocked) as exc:
+        resolver._get(bad_url, accept="text/html")
+    assert exc.value.code == Reason.PAPER_UNRESOLVED
+    with pytest.raises(RuntimeError, match="http/https"):
+        resolver.download_pdf(bad_url)
+
+
+def test_relative_citation_pdf_url_is_joined_against_page_url():
+    html = (
+        '<html><head><meta name="citation_title" content="Paper">'
+        '<meta name="citation_pdf_url" content="/papers/p1.pdf"></head></html>'
+    )
+    paper = web.from_meta_tags(web.parse_meta_tags(html), "https://example.org/abs/1")
+    assert paper.pdf_url == "https://example.org/papers/p1.pdf"
+
+
+def test_get_rejects_oversized_response(monkeypatch):
+    class _BigResponse:
+        headers = type("H", (), {"get_content_charset": lambda self: "utf-8"})()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def geturl(self):
+            return "https://example.org/huge"
+
+        def read(self, n=-1):
+            return b"x" * (web.MAX_RESPONSE_BYTES + 1 if n < 0 else n)
+
+    monkeypatch.setattr("urllib.request.urlopen", lambda *a, **k: _BigResponse())
+    with pytest.raises(WriteBlocked, match="larger than"):
+        WebPaperResolver()._get("https://example.org/huge", accept="text/html")
+
+
+def test_malformed_arxiv_xml_raises_write_blocked():
+    with pytest.raises(WriteBlocked) as exc:
+        web.parse_arxiv_atom("<feed><broken", "2401.00001")
+    assert exc.value.code == Reason.PAPER_UNRESOLVED
+
+
+def test_csl_date_handles_none_parts():
+    assert web._csl_date({"issued": {"date-parts": [[2024, None]]}}) == "2024"
+    assert web._csl_date({"issued": {"date-parts": [[None, 5]]}}) == ""
+    assert web._csl_date({"issued": {"date-parts": [[2024, 3, None]]}}) == "2024-03"

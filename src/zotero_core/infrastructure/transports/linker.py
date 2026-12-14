@@ -91,7 +91,7 @@ class LinkerClient:
                 f"{self.base_url}/ping did not return JSON",
                 {"body": raw[:200]},
             ) from exc
-        if info.get("plugin") != "zotero-linker":
+        if not isinstance(info, dict) or info.get("plugin") != "zotero-linker":
             raise WriteBlocked(
                 Reason.NOT_THE_LINKER,
                 f"something other than zotero-linker is answering at {self.base_url}",
@@ -125,7 +125,9 @@ class LinkerClient:
                 pass
             detail = {"url": url, "http_status": exc.code, "body": body[:400]}
             try:
-                detail["error"] = json.loads(body).get("error")
+                parsed = json.loads(body)
+                if isinstance(parsed, dict):
+                    detail["error"] = parsed.get("error")
             except ValueError:
                 pass
             raise WriteBlocked(
@@ -148,6 +150,12 @@ class LinkerClient:
                 f"{path} did not return JSON",
                 {"url": url, "body": raw[:200]},
             ) from exc
+        if not isinstance(reply, dict):
+            raise WriteBlocked(
+                Reason.NOT_THE_LINKER,
+                f"{path} returned a non-object JSON payload",
+                {"url": url, "reply": reply},
+            )
         if not reply.get("ok"):
             raise WriteBlocked(
                 Reason.LINKER_REFUSED,

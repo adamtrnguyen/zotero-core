@@ -33,6 +33,7 @@ import urllib.request
 
 from zotero_core.domain.errors import Reason, WriteBlocked
 from zotero_core.domain.services.identity import find_embedded_key, is_key
+from zotero_core.domain.version import VERSION
 
 DEFAULT_COOKJOHN_URL = "http://127.0.0.1:23121/mcp"
 
@@ -59,13 +60,7 @@ class CookjohnClient:
         return find_key(payload, prefer=prefer)
 
     def ping(self) -> dict:
-        """Liveness. Returns serverInfo, which is what identifies the plugin."""
-        self._initialize()
-        return dict(self.server_info)
-
-    def _initialize(self) -> None:
-        if self._initialized:
-            return
+        """Liveness. Probes live and refreshes serverInfo."""
         result = self._rpc(
             "initialize",
             {
@@ -73,11 +68,17 @@ class CookjohnClient:
                 "capabilities": {},
                 # Named so the plugin's own logs attribute a write to this package
                 # rather than to whichever consumer happened to call it.
-                "clientInfo": {"name": "zotero-writes", "version": "0.2"},
+                "clientInfo": {"name": "zotero-core", "version": VERSION},
             },
         )
         self.server_info = result.get("serverInfo") or {}
         self._initialized = True
+        return dict(self.server_info)
+
+    def _initialize(self) -> None:
+        if self._initialized:
+            return
+        self.ping()
 
     def _rpc(self, method: str, params: dict) -> dict:
         self._id += 1
@@ -127,13 +128,20 @@ class CookjohnClient:
                 f"{method} did not return JSON",
                 {"body": raw[:300]},
             ) from exc
-        if "error" in payload:
+        if not isinstance(payload, dict):
+            raise WriteBlocked(
+                Reason.COOKJOHN_REFUSED,
+                f"{method} returned a non-object JSON payload",
+                {"method": method, "payload": payload},
+            )
+        if payload.get("error") is not None:
             raise WriteBlocked(
                 Reason.COOKJOHN_REFUSED,
                 f"{method}: {payload['error']}",
                 {"method": method, "error": payload["error"]},
             )
-        return payload.get("result", {})
+        result = payload.get("result")
+        return result if isinstance(result, dict) else {}
 
     def call(self, tool: str, arguments: dict):
         """Invoke one MCP tool. Returns parsed JSON when the tool emits it, else text.

@@ -68,6 +68,9 @@ def test_parse_inverse_handles_a_nested_dict_argument():
         "trash_items(['A']); trash_items(['B'])",
         "lambda: 1",
         "2 + 2",
+        "trash_items(['AAAA1111'], **__import__('os').system('id'))",
+        "trash_items(['AAAA1111'], **{'force': True})",
+        "trash_items(*['AAAA1111'])",
     ],
 )
 def test_parse_inverse_refuses_anything_that_is_not_a_literal_call(hostile):
@@ -345,3 +348,14 @@ def test_manifests_list_newest_first_within_one_second(session):
     ]
     listed = [e.path for e in undo_mod.list_entries(journal=session.journal, limit=100)]
     assert listed == list(reversed(written))
+
+
+def test_undo_handles_angle_brackets_in_metadata_literals(zotero, session):
+    from zotero_core.application.services.verbs import update_metadata
+
+    zotero.add("AAAA1111", title="O(n) < O(n^2) > O(1)")
+    update_metadata("AAAA1111", {"title": "New Title"}, session=session)
+    entries = undo_mod.list_entries(journal=session.journal)
+    assert entries[0].replayable is True
+    undo_mod.undo(session=session)
+    assert session.store.item_fields("AAAA1111")["title"] == "O(n) < O(n^2) > O(1)"

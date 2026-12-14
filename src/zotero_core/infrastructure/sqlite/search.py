@@ -33,6 +33,7 @@ from pathlib import Path
 
 from zotero_core.domain.annotation_type import label_for
 from zotero_core.domain.entities.models import AnnotationHit, FulltextHit, ItemHit
+from zotero_core.domain.services.identity import is_key
 from zotero_core.domain.services.policy import (
     DEFAULT_FUZZY_THRESHOLD,
     normalize_title,
@@ -318,6 +319,8 @@ class ZoteroSearchStore:
 
         hits: list[FulltextHit] = []
         for _item_id, att_key, parent_key, title in meta:
+            if not is_key(att_key):
+                continue
             cache = self.storage_dir / att_key / FT_CACHE_NAME
             if not cache.exists():
                 continue
@@ -342,6 +345,8 @@ class ZoteroSearchStore:
 
     def attachment_text(self, attachment_key: str) -> str | None:
         """The extracted text of one attachment, or None if Zotero never indexed it."""
+        if not is_key(attachment_key):
+            return None
         cache = self.storage_dir / attachment_key / FT_CACHE_NAME
         if not cache.exists():
             return None

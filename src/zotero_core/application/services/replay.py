@@ -124,7 +124,10 @@ def parse_inverse(inverse: str) -> tuple[str, list, dict]:
     Raises ValueError on anything that is not a single call to a bare name with literal
     arguments. That refusal is the security boundary -- see the module docstring.
     """
-    tree = ast.parse(inverse.strip(), mode="eval")
+    try:
+        tree = ast.parse(inverse.strip(), mode="eval")
+    except SyntaxError as exc:
+        raise ValueError(f"inverse is not valid Python syntax: {exc}") from exc
     call = tree.body
     if not isinstance(call, ast.Call):
         raise ValueError("inverse is not a call")
@@ -132,7 +135,11 @@ def parse_inverse(inverse: str) -> tuple[str, list, dict]:
         raise ValueError("inverse callee is not a plain name")
     try:
         args = [ast.literal_eval(node) for node in call.args]
-        kwargs = {kw.arg: ast.literal_eval(kw.value) for kw in call.keywords if kw.arg}
+        kwargs: dict[str, Any] = {}
+        for kw in call.keywords:
+            if kw.arg is None:
+                raise ValueError("inverse cannot use **kwargs unpacking")
+            kwargs[kw.arg] = ast.literal_eval(kw.value)
     except (ValueError, SyntaxError) as exc:
         raise ValueError(f"inverse has a non-literal argument: {exc}") from exc
     return call.func.id, args, kwargs
@@ -141,11 +148,11 @@ def parse_inverse(inverse: str) -> tuple[str, list, dict]:
 def _classify(inverse: str | None) -> tuple[bool, str | None]:
     if not inverse:
         return False, "no inverse recorded — this operation cannot express one"
-    if any(marker in inverse for marker in PLACEHOLDER_MARKERS):
-        return False, f"inverse is a template, not a call: {inverse}"
     try:
         verb, _args, _kwargs = parse_inverse(inverse)
     except ValueError as exc:
+        if any(marker in inverse for marker in PLACEHOLDER_MARKERS):
+            return False, f"inverse is a template, not a call: {inverse}"
         return False, str(exc)
     if verb not in _replayable_verbs():
         return False, f"`{verb}` is not a replayable undo verb"

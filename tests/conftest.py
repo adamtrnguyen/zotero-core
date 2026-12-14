@@ -751,10 +751,17 @@ def _never_touch_the_real_zotero(monkeypatch):
     request in passing is the wrong shape for that: a live-Zotero test should be a
     visible, deliberate edit to this file, not a keyword in a signature.
     """
-    monkeypatch.setattr(
+    fake_db = Path("/nonexistent/not-a-zotero.sqlite")
+    for target in (
+        "zotero_core.DEFAULT_ZOTERO_DB",
+        "zotero_core.infrastructure.sqlite.annotations.DEFAULT_ZOTERO_DB",
         "zotero_core.infrastructure.sqlite.items.DEFAULT_ZOTERO_DB",
-        Path("/nonexistent/not-a-zotero.sqlite"),
-    )
+        "zotero_core.infrastructure.sqlite.collections.DEFAULT_ZOTERO_DB",
+        "zotero_core.infrastructure.sqlite.search.DEFAULT_ZOTERO_DB",
+        "zotero_core.infrastructure.sqlite.libraries.DEFAULT_ZOTERO_DB",
+        "zotero_core.interfaces.cli.DEFAULT_ZOTERO_DB",
+    ):
+        monkeypatch.setattr(target, fake_db)
     monkeypatch.setattr(
         "zotero_core.infrastructure.transports.linker.DEFAULT_LINKER_URL",
         "http://127.0.0.1:1/zotero-linker",
@@ -762,6 +769,25 @@ def _never_touch_the_real_zotero(monkeypatch):
     monkeypatch.setattr(
         "zotero_core.infrastructure.transports.cookjohn.DEFAULT_COOKJOHN_URL",
         "http://127.0.0.1:1/mcp",
+    )
+    monkeypatch.setattr(
+        "zotero_core.infrastructure.probe.ZOTERO_SERVER_URL",
+        "http://127.0.0.1:1/",
+    )
+    for target in (
+        "zotero_core.DEFAULT_BBT_RPC_URL",
+        "zotero_core.infrastructure.http.bbt.DEFAULT_BBT_RPC_URL",
+        "zotero_core.interfaces.cli.DEFAULT_BBT_RPC_URL",
+    ):
+        monkeypatch.setattr(target, "http://127.0.0.1:1/better-bibtex/json-rpc")
+    for target in (
+        "zotero_core.infrastructure.http.bridge.DEFAULT_BRIDGE_URL",
+        "zotero_core.interfaces.cli.DEFAULT_BRIDGE_URL",
+    ):
+        monkeypatch.setattr(target, "http://127.0.0.1:1/zotero-bridge/window-state")
+    monkeypatch.setattr(
+        "zotero_core.infrastructure.http.bridge.DEFAULT_PING_URL",
+        "http://127.0.0.1:1/zotero-bridge/ping",
     )
 
     def _refuse(*_args, **_kwargs):

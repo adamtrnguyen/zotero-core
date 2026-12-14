@@ -8,8 +8,8 @@ DEFAULT_BBT_RPC_URL = "http://127.0.0.1:23119/better-bibtex/json-rpc"
 
 
 class BetterBibTeXClient:
-    def __init__(self, url: str = DEFAULT_BBT_RPC_URL, timeout: float = 5.0):
-        self.url = url
+    def __init__(self, url: str | None = None, timeout: float = 5.0):
+        self.url = url or DEFAULT_BBT_RPC_URL
         self.timeout = timeout
 
     def citation_keys(self, item_keys: list[str]) -> dict[str, str]:

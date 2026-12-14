@@ -32,7 +32,23 @@ from zotero_core.domain.ports.paper_resolver import ResolvedPaper
 
 USER_AGENT = "zotero-core (+https://github.com/adamtrnguyen/zotero-core)"
 TIMEOUT = 30.0
+MAX_RESPONSE_BYTES = 10 * 1024 * 1024
 MAX_PDF_BYTES = 200 * 1024 * 1024
+_ALLOWED_SCHEMES = frozenset({"http", "https"})
+
+
+def validate_http_url(url: str) -> str:
+    """Require an absolute http/https URL with a network host.
+
+    Blocks `file://`, `ftp://`, `javascript:` and bare relative paths from reaching
+    `urllib.request.urlopen`.
+    """
+    cleaned = url.strip()
+    parsed = urllib.parse.urlsplit(cleaned)
+    if parsed.scheme.lower() not in _ALLOWED_SCHEMES or not parsed.netloc:
+        raise ValueError(f"only http/https URLs are allowed (got {url!r})")
+    return cleaned
+
 
 _ARXIV_ID = re.compile(
     r"arxiv\.org/(?:abs|pdf|html)/(?P<id>(?:\d{4}\.\d{4,5})|(?:[a-z-]+(?:\.[A-Z]{2})?/\d{7}))(?:v\d+)?",
@@ -130,8 +146,14 @@ class WebPaperResolver:
             paper = self._doi(doi_in(doi) or doi, landing_url=url)
             pdf = (tags.get("citation_pdf_url") or [None])[0]
             if pdf and not paper.pdf_url:
+                resolved_pdf = urllib.parse.urljoin(url, pdf)
                 paper = ResolvedPaper(
-                    paper.source, paper.item_type, paper.fields, paper.creators, pdf, paper.notes
+                    paper.source,
+                    paper.item_type,
+                    paper.fields,
+                    paper.creators,
+                    resolved_pdf,
+                    paper.notes,
                 )
             return paper
         return from_meta_tags(tags, url)
@@ -139,18 +161,25 @@ class WebPaperResolver:
     # ------------------------------------------------------------------ PDFs
 
     def download_pdf(self, pdf_url: str) -> str:
+        try:
+            safe_url = validate_http_url(pdf_url)
+        except ValueError as exc:
+            raise RuntimeError(f"PDF download blocked: {exc}") from exc
         request = urllib.request.Request(
-            pdf_url, headers={"User-Agent": USER_AGENT, "Accept": "application/pdf"}
+            safe_url, headers={"User-Agent": USER_AGENT, "Accept": "application/pdf"}
         )
         try:
             with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                final_url = response.geturl() if hasattr(response, "geturl") else safe_url
+                if final_url:
+                    validate_http_url(final_url)
                 data = response.read(MAX_PDF_BYTES + 1)
-        except (urllib.error.URLError, TimeoutError) as exc:
+        except (urllib.error.URLError, TimeoutError, ValueError) as exc:
             raise RuntimeError(f"PDF download failed: {exc}") from exc
         if len(data) > MAX_PDF_BYTES:
             raise RuntimeError(f"PDF larger than {MAX_PDF_BYTES} bytes; not downloaded")
         if not data.startswith(b"%PDF"):
-            raise RuntimeError(f"{pdf_url} did not return a PDF (got {data[:15]!r})")
+            raise RuntimeError(f"{safe_url} did not return a PDF (got {data[:15]!r})")
         handle = tempfile.NamedTemporaryFile(
             prefix="zotero-core-paper-", suffix=".pdf", dir=self.download_dir, delete=False
         )
@@ -161,11 +190,28 @@ class WebPaperResolver:
     # ------------------------------------------------------------------ transport
 
     def _get(self, url: str, *, accept: str) -> str:
-        request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": accept})
+        try:
+            safe_url = validate_http_url(url)
+        except ValueError as exc:
+            raise WriteBlocked(
+                Reason.PAPER_UNRESOLVED, f"refused non-HTTP URL {url!r}: {exc}", {"url": url}
+            ) from exc
+        request = urllib.request.Request(
+            safe_url, headers={"User-Agent": USER_AGENT, "Accept": accept}
+        )
         try:
             with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                final_url = response.geturl() if hasattr(response, "geturl") else safe_url
+                if final_url:
+                    validate_http_url(final_url)
                 charset = response.headers.get_content_charset() or "utf-8"
-                return response.read().decode(charset, errors="replace")
+                data = response.read(MAX_RESPONSE_BYTES + 1)
+        except ValueError as exc:
+            raise WriteBlocked(
+                Reason.PAPER_UNRESOLVED,
+                f"refused redirect to non-HTTP URL from {url!r}: {exc}",
+                {"url": url},
+            ) from exc
         except urllib.error.HTTPError as exc:
             raise WriteBlocked(
                 Reason.PAPER_UNRESOLVED,
@@ -181,6 +227,13 @@ class WebPaperResolver:
             raise WriteBlocked(
                 Reason.PAPER_UNRESOLVED, f"could not reach {url}: {exc}", {"url": url}
             ) from exc
+        if len(data) > MAX_RESPONSE_BYTES:
+            raise WriteBlocked(
+                Reason.PAPER_UNRESOLVED,
+                f"{url} response larger than {MAX_RESPONSE_BYTES} bytes",
+                {"url": url, "limit_bytes": MAX_RESPONSE_BYTES},
+            )
+        return data.decode(charset, errors="replace")
 
 
 # ---------------------------------------------------------------------- pure parsing
@@ -211,7 +264,14 @@ def _person(name: str) -> dict[str, str]:
 
 
 def parse_arxiv_atom(xml: str, arxiv_id: str) -> ResolvedPaper:
-    root = ET.fromstring(xml)
+    try:
+        root = ET.fromstring(xml)
+    except ET.ParseError as exc:
+        raise WriteBlocked(
+            Reason.PAPER_UNRESOLVED,
+            f"arXiv returned malformed XML for {arxiv_id}",
+            {"arxiv_id": arxiv_id, "error": str(exc)},
+        ) from exc
     entry = root.find("a:entry", _ATOM)
     title = entry.findtext("a:title", default="", namespaces=_ATOM) if entry is not None else ""
     if entry is None or not title.strip() or title.strip() == "Error":
@@ -260,9 +320,25 @@ def parse_arxiv_atom(xml: str, arxiv_id: str) -> ResolvedPaper:
 
 def _csl_date(csl: dict) -> str:
     for key in ("published-print", "published-online", "issued", "created"):
-        parts = (csl.get(key) or {}).get("date-parts") or [[]]
-        if parts and parts[0] and parts[0][0]:
-            return "-".join(f"{int(p):02d}" if i else str(p) for i, p in enumerate(parts[0]))
+        entry = csl.get(key)
+        if not isinstance(entry, dict):
+            continue
+        parts = entry.get("date-parts")
+        if not isinstance(parts, list) or not parts or not isinstance(parts[0], list):
+            continue
+        formatted: list[str] = []
+        for i, part in enumerate(parts[0]):
+            if part is None:
+                break
+            if i == 0:
+                formatted.append(str(part))
+            else:
+                try:
+                    formatted.append(f"{int(part):02d}")
+                except (TypeError, ValueError):
+                    formatted.append(str(part))
+        if formatted:
+            return "-".join(formatted)
     return ""
 
 
@@ -401,10 +477,12 @@ def from_meta_tags(tags: dict[str, list[str]], url: str) -> ResolvedPaper:
         fields[_VENUE_FIELD[item_type]] = venue
     if item_type == "journalArticle":
         fields["issue"] = first("citation_issue")
+    raw_pdf = first("citation_pdf_url")
+    pdf_url = urllib.parse.urljoin(url, raw_pdf) if raw_pdf else None
     return ResolvedPaper(
         source="meta",
         item_type=item_type,
         fields={k: v for k, v in fields.items() if v},
         creators=tuple(_person(a) for a in tags.get("citation_author", [])),
-        pdf_url=first("citation_pdf_url") or None,
+        pdf_url=pdf_url,
     )

@@ -281,3 +281,29 @@ def test_attachment_text_returns_the_cache(zotero, search):
 def test_attachment_text_is_none_when_never_indexed(search):
     """A scan with no text layer is not an error; it is a fact about the file."""
     assert search.attachment_text("NOSUCH00") is None
+
+
+@pytest.mark.parametrize("bad_key", ["../secret", "/etc", "../../foo", "ATTACH01/..", ""])
+def test_attachment_text_blocks_path_traversal(tmp_path, search, bad_key):
+    (tmp_path / ".zotero-ft-cache").write_text("secret")
+    assert search.attachment_text(bad_key) is None
+
+
+def test_open_readonly_handles_uri_special_chars_in_path(tmp_path):
+    from zotero_core.infrastructure.sqlite.connect import backup_database, open_readonly
+
+    from .conftest import ZoteroBuilder
+
+    tricky_dir = tmp_path / "dir?a#b%20"
+    builder = ZoteroBuilder(tricky_dir)
+    builder.add("AAAA1111", title="Special Path")
+    conn, mode = open_readonly(builder.path)
+    try:
+        assert mode == "mode=ro"
+        assert conn.execute("SELECT key FROM items").fetchall() == [("AAAA1111",)]
+    finally:
+        conn.close()
+    dest = tmp_path / "backup.sqlite"
+    method, _ = backup_database(builder.path, dest)
+    assert method == "sqlite-backup"
+    assert dest.exists()

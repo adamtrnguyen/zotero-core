@@ -34,6 +34,7 @@ from zotero_core.domain.entities.gui import (
 from zotero_core.domain.entities.models import Annotation, ZoteroSource
 from zotero_core.domain.errors import ALL_REASONS, Reason, WriteBlocked
 from zotero_core.domain.services.identifiers import clean_doi, clean_isbn
+from zotero_core.domain.version import VERSION as __version__
 from zotero_core.infrastructure.http.bbt import DEFAULT_BBT_RPC_URL, BetterBibTeXClient
 from zotero_core.infrastructure.http.bridge import ZoteroBridgeClient
 from zotero_core.infrastructure.sqlite.annotations import DEFAULT_ZOTERO_DB, ZoteroAnnotationStore
@@ -48,8 +49,6 @@ from zotero_core.infrastructure.sqlite.items import (
 )
 from zotero_core.infrastructure.transports.cookjohn import CookjohnClient
 from zotero_core.infrastructure.transports.linker import LinkerClient
-
-__version__ = "0.4.0"
 
 # Published LAZILY (PEP 562). Importing any `zotero_core.*` module runs this file first, so
 # an eager import of `application.services.verbs` here would make every layer, `domain`

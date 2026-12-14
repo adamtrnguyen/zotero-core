@@ -40,15 +40,12 @@ from zotero_core.domain.ports.paper_resolver import PaperResolver
 from zotero_core.domain.ports.search_catalogue import SearchCatalogue
 from zotero_core.domain.ports.write_transport import Cookjohn, Linker
 from zotero_core.domain.ports.zotero_probe import ZoteroProbe
-from zotero_core.infrastructure.http.bbt import DEFAULT_BBT_RPC_URL, BetterBibTeXClient
-from zotero_core.infrastructure.http.bridge import DEFAULT_BRIDGE_URL, ZoteroBridgeClient
+from zotero_core.infrastructure.http.bbt import BetterBibTeXClient
+from zotero_core.infrastructure.http.bridge import ZoteroBridgeClient
 from zotero_core.infrastructure.http.papers import WebPaperResolver
 from zotero_core.infrastructure.journal import FileJournal
 from zotero_core.infrastructure.probe import HttpZoteroProbe
-from zotero_core.infrastructure.sqlite.annotations import (
-    DEFAULT_ZOTERO_DB,
-    ZoteroAnnotationStore,
-)
+from zotero_core.infrastructure.sqlite.annotations import ZoteroAnnotationStore
 from zotero_core.infrastructure.sqlite.collections import ZoteroCollectionStore
 from zotero_core.infrastructure.sqlite.duplicates import CatalogueDuplicateFinder
 from zotero_core.infrastructure.sqlite.items import ZoteroItemStore
@@ -99,9 +96,9 @@ def build_write_session(
 
 def build_context(
     *,
-    bridge_url: str = DEFAULT_BRIDGE_URL,
-    zotero_db_path: str | Path = DEFAULT_ZOTERO_DB,
-    bbt_rpc_url: str = DEFAULT_BBT_RPC_URL,
+    bridge_url: str | None = None,
+    zotero_db_path: str | Path | None = None,
+    bbt_rpc_url: str | None = None,
     bridge: GuiBridge | None = None,
     annotations: AnnotationCatalogue | None = None,
     bbt: CitationKeys | None = None,
@@ -127,8 +124,8 @@ def build_context(
     check answer about one library while the existence gate read another -- which is also
     why `duplicates` defaults to a finder over the item store built here, not a second one.
     """
-    db = zotero_db_path
-    items = items if items is not None else ZoteroItemStore(db)
+    items = items if items is not None else ZoteroItemStore(zotero_db_path)
+    db = zotero_db_path if zotero_db_path is not None else items.db_path
     return ZoteroContext(
         bridge=bridge if bridge is not None else ZoteroBridgeClient(bridge_url),
         annotations=(annotations if annotations is not None else ZoteroAnnotationStore(db)),

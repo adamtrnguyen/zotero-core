@@ -21,9 +21,17 @@ from __future__ import annotations
 import shutil
 import sqlite3
 import time
+import urllib.parse
 from pathlib import Path
 
 from zotero_core.domain.read_mode import ReadMode
+
+
+def sqlite_readonly_uri(db_path: str | Path, *, immutable: bool = False) -> str:
+    """Build a read-only SQLite URI with `?`, `#`, and `%` percent-escaped."""
+    quoted = urllib.parse.quote(str(Path(db_path)), safe="/:")
+    query = "mode=ro&immutable=1" if immutable else "mode=ro"
+    return f"file:{quoted}?{query}"
 
 
 class ZoteroReadError(RuntimeError):
@@ -70,7 +78,7 @@ def open_readonly(
     if not path.exists():
         raise ZoteroReadError(f"Zotero database not found: {path}")
     try:
-        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5.0)
+        conn = sqlite3.connect(sqlite_readonly_uri(path, immutable=False), uri=True, timeout=5.0)
         conn.execute(f"PRAGMA busy_timeout={int(PROBE_TIMEOUT_MS)}")
         # Touch a table: `connect` succeeds lazily, so the lock only surfaces on the
         # first real read. Without this the fallback never fires and the caller gets
@@ -82,7 +90,7 @@ def open_readonly(
         return conn, ReadMode.LIVE
     except sqlite3.Error:
         try:
-            conn = sqlite3.connect(f"file:{path}?mode=ro&immutable=1", uri=True, timeout=5.0)
+            conn = sqlite3.connect(sqlite_readonly_uri(path, immutable=True), uri=True, timeout=5.0)
             conn.execute("SELECT 1 FROM items LIMIT 1").fetchone()
             return conn, ReadMode.SNAPSHOT
         except sqlite3.Error as exc:
@@ -104,7 +112,7 @@ def backup_database(db_path: Path, dest: Path) -> tuple[str, dict[str, str]]:
     if not path.exists():
         raise ZoteroReadError(f"Zotero database not found: {path}")
     try:
-        source = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5.0)
+        source = sqlite3.connect(sqlite_readonly_uri(path, immutable=False), uri=True, timeout=5.0)
         try:
             source.execute(f"PRAGMA busy_timeout={int(PROBE_TIMEOUT_MS)}")
             # Touch a table first: a lock surfaces here as an error, whereas `backup`

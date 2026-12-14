@@ -13,11 +13,11 @@ DEFAULT_ZOTERO_DB = Path.home() / "Zotero" / "zotero.sqlite"
 class ZoteroAnnotationStore:
     def __init__(
         self,
-        db_path: str | Path = DEFAULT_ZOTERO_DB,
+        db_path: str | Path | None = None,
         *,
         busy_timeout_ms: int = DEFAULT_BUSY_TIMEOUT_MS,
     ):
-        self.db_path = Path(db_path).expanduser()
+        self.db_path = Path(db_path or DEFAULT_ZOTERO_DB).expanduser()
         self.busy_timeout_ms = busy_timeout_ms
         # Set on every _connect. "" until the first read.
         self.last_read_mode: str = ""

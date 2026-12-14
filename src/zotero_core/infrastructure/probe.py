@@ -18,8 +18,8 @@ ZOTERO_SERVER_URL = "http://127.0.0.1:23119/"
 class HttpZoteroProbe:
     """Asks Zotero's own HTTP server whether anything is listening."""
 
-    def __init__(self, url: str = ZOTERO_SERVER_URL, *, timeout: float = 5.0):
-        self.url = url
+    def __init__(self, url: str | None = None, *, timeout: float = 5.0):
+        self.url = url or ZOTERO_SERVER_URL
         self.timeout = timeout
 
     def is_running(self) -> bool:

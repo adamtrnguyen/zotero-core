@@ -472,7 +472,17 @@ def update_metadata(
     _require_regular_item(states, item_key)
 
     was = session.store.item_fields(item_key)
-    unchanged = [k for k, v in fields.items() if was.get(k) == v]
+    aliases = session.store.base_field_map(states[item_key].item_type)
+
+    def _stored_key(name: str) -> str:
+        if name in was:
+            return name
+        mapped = aliases.get(name)
+        if mapped and mapped in was:
+            return mapped
+        return name
+
+    unchanged = [k for k, v in fields.items() if was.get(_stored_key(k)) == v]
     if len(unchanged) == len(fields):
         raise WriteBlocked(
             Reason.NOTHING_TO_DO,
@@ -486,8 +496,15 @@ def update_metadata(
     # how it started. cookjohn's `write_metadata` takes strings and has no remove, so
     # for those fields there IS no expressible inverse, and saying so is better than
     # emitting one that quietly does the wrong thing.
-    overwritten = {k: was[k] for k in fields if k in was}
-    added = sorted(k for k in fields if k not in was)
+    overwritten: dict[str, str] = {}
+    added: list[str] = []
+    for k in fields:
+        stored = _stored_key(k)
+        if stored in was:
+            overwritten[stored] = was[stored]
+        else:
+            added.append(k)
+    added.sort()
 
     manifest = session.journal.write_manifest(
         "update_metadata",
@@ -1350,7 +1367,7 @@ def _trash_op(
         )
 
     after = session.store.item_states(to_send)
-    disagreed = [k for k in to_send if after[k].exists and after[k].trashed != want_trashed]
+    disagreed = [k for k in to_send if not after[k].exists or after[k].trashed != want_trashed]
     if disagreed and not after.read_mode.is_snapshot:
         raise WriteBlocked(
             Reason.VERIFICATION_FAILED,

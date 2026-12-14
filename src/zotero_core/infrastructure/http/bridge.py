@@ -15,8 +15,8 @@ class ZoteroBridgeError(RuntimeError):
 
 
 class ZoteroBridgeClient:
-    def __init__(self, url: str = DEFAULT_BRIDGE_URL, timeout: float = 5.0):
-        self.url = url
+    def __init__(self, url: str | None = None, timeout: float = 5.0):
+        self.url = url or DEFAULT_BRIDGE_URL
         self.timeout = timeout
 
     def ping(self) -> dict:
@@ -44,7 +44,8 @@ class ZoteroBridgeClient:
             detail = ""
             try:
                 body = json.loads(exc.read().decode("utf-8", "replace"))
-                detail = body.get("error") or ""
+                if isinstance(body, dict):
+                    detail = body.get("error") or ""
             except Exception:  # noqa: BLE001 - a non-JSON body is still worth the status
                 pass
             raise ZoteroBridgeError(

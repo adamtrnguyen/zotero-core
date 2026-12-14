@@ -772,3 +772,144 @@ def test_opening_a_real_http_connection_from_a_test_raises():
 
     with pytest.raises(AssertionError, match="real HTTP connection"):
         urllib.request.urlopen("http://127.0.0.1:23119/")
+
+
+def test_annotations_and_factory_defaults_never_point_at_real_zotero():
+    from pathlib import Path
+
+    from zotero_core.infrastructure.sqlite.annotations import ZoteroAnnotationStore
+    from zotero_core.interfaces.factory import build_context
+
+    assert not Path(ZoteroAnnotationStore().db_path).exists()
+    ctx = build_context()
+    assert not Path(ctx.annotations.db_path).exists()
+
+
+def test_update_metadata_maps_base_fields_for_noop_and_undo(zotero, session):
+    from zotero_core.application.services import replay
+    from zotero_core.application.services.verbs import update_metadata
+
+    zotero.add(
+        "CONF0001",
+        title="Paper",
+        item_type="conferencePaper",
+        fields={"proceedingsTitle": "ICML 2024"},
+    )
+    with pytest.raises(WriteBlocked) as exc:
+        update_metadata("CONF0001", {"publicationTitle": "ICML 2024"}, session=session)
+    assert exc.value.code == Reason.NOTHING_TO_DO
+
+    result = update_metadata("CONF0001", {"publicationTitle": "NeurIPS 2025"}, session=session)
+    assert result["fields_overwritten"] == {"proceedingsTitle": "ICML 2024"}
+    assert result["fields_added"] == []
+    assert result["undo_call"] is not None
+    assert session.store.item_fields("CONF0001")["proceedingsTitle"] == "NeurIPS 2025"
+
+    replay.undo(session=session)
+    assert session.store.item_fields("CONF0001")["proceedingsTitle"] == "ICML 2024"
+
+
+def test_trash_op_flags_vanished_item_as_verification_failed(zotero, tmp_path):
+    from zotero_core.application.services.verbs import trash_items
+    from zotero_core.infrastructure.journal import FileJournal
+    from zotero_core.interfaces.factory import build_write_session
+
+    from .conftest import FakeCookjohn, FakeLinker, FakePaperResolver, StubProbe
+
+    zotero.add("AAAA1111", title="Vanishing Paper")
+
+    class _VanishingLinker(FakeLinker):
+        def post(self, path: str, payload: dict) -> dict:
+            # Simulate an item disappearing completely from items table after POST.
+            import sqlite3
+
+            con = sqlite3.connect(self.builder.path)
+            try:
+                con.execute("DELETE FROM items WHERE key = 'AAAA1111'")
+                con.commit()
+            finally:
+                con.close()
+            return {"ok": True, "trashed": 1, "missing": []}
+
+    session = build_write_session(
+        linker=_VanishingLinker(zotero),
+        cookjohn=FakeCookjohn(zotero),
+        store=zotero.store(),
+        journal=FileJournal(str(tmp_path / "journal")),
+        probe=StubProbe(running=True),
+        papers=FakePaperResolver(tmp_dir=str(tmp_path)),
+    )
+    with pytest.raises(WriteBlocked) as exc:
+        trash_items(["AAAA1111"], session=session)
+    assert exc.value.code == Reason.VERIFICATION_FAILED
+    assert exc.value.detail["disagreed"] == ["AAAA1111"]
+
+
+def test_cookjohn_ping_probes_live_and_handles_null_error(monkeypatch):
+    import json
+
+    from zotero_core.domain.version import VERSION
+    from zotero_core.infrastructure.transports.cookjohn import CookjohnClient
+
+    calls: list[dict] = []
+
+    class _Resp:
+        def __init__(self, body: bytes):
+            self._body = body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def read(self):
+            return self._body
+
+    def _urlopen(req, timeout=None):
+        payload = json.loads(req.data.decode())
+        calls.append(payload)
+        if len(calls) == 2:
+            raise OSError("Connection refused")
+        return _Resp(
+            json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": payload["id"],
+                    "error": None,
+                    "result": {"serverInfo": {"name": "zotero-mcp", "version": "1.0"}},
+                }
+            ).encode()
+        )
+
+    monkeypatch.setattr("urllib.request.urlopen", _urlopen)
+    client = CookjohnClient("http://127.0.0.1:23121/mcp")
+    info = client.ping()
+    assert info["name"] == "zotero-mcp"
+    assert calls[0]["params"]["clientInfo"] == {"name": "zotero-core", "version": VERSION}
+    with pytest.raises(WriteBlocked) as exc:
+        client.ping()
+    assert exc.value.code == Reason.COOKJOHN_NOT_INSTALLED
+
+
+def test_linker_handles_non_dict_json_error_body(monkeypatch):
+    import email.message
+    import io
+    import urllib.error
+
+    from zotero_core.infrastructure.transports.linker import LinkerClient
+
+    def _raise(*_a, **_k):
+        raise urllib.error.HTTPError(
+            "http://127.0.0.1:23119/zotero-linker/trash-items",
+            500,
+            "Internal Server Error",
+            email.message.Message(),
+            io.BytesIO(b'"bare string error"'),
+        )
+
+    monkeypatch.setattr("urllib.request.urlopen", _raise)
+    with pytest.raises(WriteBlocked) as exc:
+        LinkerClient("http://127.0.0.1:23119/zotero-linker").post("trash-items", {})
+    assert exc.value.code == Reason.LINKER_REFUSED
+    assert "error" not in exc.value.detail

@@ -34,6 +34,7 @@ from zotero_core.domain.ports.duplicates import DuplicateFinder
 from zotero_core.domain.ports.gui_bridge import GuiBridge
 from zotero_core.domain.ports.journal import Journal
 from zotero_core.domain.ports.library_catalogue import LibraryCatalogue
+from zotero_core.domain.ports.paper_resolver import PaperResolver
 from zotero_core.domain.ports.search_catalogue import SearchCatalogue
 from zotero_core.domain.ports.write_transport import Cookjohn, Linker
 from zotero_core.domain.ports.zotero_probe import ZoteroProbe
@@ -66,6 +67,7 @@ PAIRS = [
     (DuplicateFinder, CatalogueDuplicateFinder),
     (Journal, FileJournal),
     (ZoteroProbe, HttpZoteroProbe),
+    (PaperResolver, WebPaperResolver),
     (Cookjohn, CookjohnClient),
     (Linker, LinkerClient),
 ]
