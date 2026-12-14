@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import string
 import urllib.parse
 
@@ -9,7 +10,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from zotero_core.application.services import replay
+from zotero_core.application.services import replay, verbs
 from zotero_core.domain.errors import WriteBlocked
 from zotero_core.domain.services.identifiers import clean_doi, clean_isbn
 from zotero_core.domain.services.identity import is_key
@@ -263,3 +264,35 @@ def test_attachment_text_returns_none_for_every_non_key(tmp_path_factory, key):
     root = tmp_path_factory.mktemp("storage")
     store = ZoteroSearchStore(root / "zotero.sqlite", storage_dir=root)
     assert store.attachment_text(key) is None
+
+
+# ---------------------------------------------------------------------------
+# 5. Annotation sortIndex: format bounds & PDF top-to-bottom parity w/ linker
+# ---------------------------------------------------------------------------
+
+_SORT_INDEX_RE = re.compile(r"^\d{5}\|\d{6}\|\d{5}$")
+_COORD = st.floats(min_value=-200_000, max_value=200_000, allow_nan=False, allow_infinity=False)
+
+
+@given(
+    page=st.integers(min_value=-1000, max_value=200_000),
+    rects=st.lists(st.lists(_COORD, min_size=4, max_size=4), max_size=5),
+)
+def test_sort_index_always_emits_clamped_five_digit_segments(page, rects):
+    idx = verbs._sort_index({"pageIndex": page, "rects": rects})
+    assert _SORT_INDEX_RE.fullmatch(idx), idx
+
+
+@given(
+    page=st.integers(min_value=0, max_value=99_999),
+    y_low=st.integers(min_value=0, max_value=99_998),
+    delta=st.integers(min_value=1, max_value=500),
+)
+def test_sort_index_orders_higher_pdf_y_first_on_same_page(page, y_low, delta):
+    """PDF y grows upward; an annotation higher on the page must sort lexicographically first."""
+    y_high = min(99_999, y_low + delta)
+    if y_high <= y_low:
+        return
+    top_idx = verbs._sort_index({"pageIndex": page, "rects": [[0, y_high - 1, 10, y_high]]})
+    bot_idx = verbs._sort_index({"pageIndex": page, "rects": [[0, y_low, 10, y_low]]})
+    assert top_idx < bot_idx

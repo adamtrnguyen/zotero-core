@@ -1088,11 +1088,37 @@ def _annotation_preflight(
     }
 
 
+_MAX_SORT_COORD = 99999
+
+
+def _clamp_int(value: object, lo: int, hi: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return lo
+    return max(lo, min(hi, math.floor(value)))
+
+
+def _rect_top_y(rect: object) -> float | None:
+    if not isinstance(rect, (list, tuple)) or len(rect) != 4:
+        return None
+    y0, y1 = rect[1], rect[3]
+    if any(
+        isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v)
+        for v in (y0, y1)
+    ):
+        return None
+    return max(y0, y1)
+
+
 def _sort_index(position: dict) -> str:
-    """Zotero's reader orders annotations by this string, not by dateAdded."""
-    page = max(0, int(position.get("pageIndex", 0)))
-    tops = [r[1] for r in position.get("rects") or [] if len(r) == 4]
-    top = max(0, int(min(tops))) if tops else 0
+    """Compute Zotero's `page|offset|top` sortIndex in PDF top-to-bottom order.
+
+    PDF user-space coordinates have origin (0, 0) at bottom-left, so y increases upward
+    on a page. Zotero sorts `annotationSortIndex` lexicographically ascending, so higher
+    y maps to a smaller top segment — matching `linker/bootstrap.js:computeSortIndex`.
+    """
+    page = _clamp_int(position.get("pageIndex", 0), 0, _MAX_SORT_COORD)
+    tops = [y for r in (position.get("rects") or ()) if (y := _rect_top_y(r)) is not None]
+    top = 0 if not tops else _clamp_int(_MAX_SORT_COORD - math.floor(max(tops)), 0, _MAX_SORT_COORD)
     return f"{page:05d}|{0:06d}|{top:05d}"
 
 

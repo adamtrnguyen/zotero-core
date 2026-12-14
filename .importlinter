@@ -43,16 +43,13 @@ layers =
 #                      only module that knows about both transports, because
 #                      distinguishing "Zotero is down" from "one plugin is missing"
 #                      needs both probes.
-#   verbs, collections NON-INDEPENDENT siblings (`:` not `|`): they import each other
-#                      through deferred function-level imports -- `verbs.create_item`
-#                      calls `collections.add_items_to_collection` to file a new item,
-#                      and both collection-membership verbs call
-#                      `verbs.check_keys`/`require_items`. That cycle is real and
-#                      declaring it is more honest than splitting the layer to hide it.
-#   replay             reads the journal and replays an inverse, so it sits ABOVE the
-#                      verbs it calls. Its imports of `verbs`/`collections` are deferred
-#                      into a function, which is what keeps the whitelist from making
-#                      this module a hard dependency of every verb.
+#   gates              shared item/collection key & verification gates below both
+#                      `collections` and `verbs`.
+#   collections        collection CRUD and membership verbs; depends on `gates`, never
+#                      on `verbs`.
+#   verbs              item CRUD, tags, notes, annotations, trash; may file new items
+#                      through `collections.add_items_to_collection`.
+#   replay, papers     compose the verbs above; `replay` loads its whitelist lazily.
 #
 # `transports` and `journal` (infrastructure) and `errors` (domain) are not on this spine:
 # contract 1 places them below everything here.

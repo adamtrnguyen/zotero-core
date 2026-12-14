@@ -318,7 +318,16 @@ def test_annotation_preflight_validates_hex_color_and_numeric_coords(zotero, ses
             annotation_text="hi",
             session=session,
         )
-    assert verbs._sort_index({"pageIndex": 0, "rects": [[10, -5, 20, 30]]}) == "00000|000000|00000"
+    # PDF y increases upward, so higher y maps to a smaller top segment (matching linker).
+    assert verbs._sort_index({"pageIndex": 0, "rects": [[10, -5, 20, 30]]}) == "00000|000000|99969"
+    assert verbs._sort_index({"pageIndex": 0, "rects": [[10, -50, 20, -5]]}) == "00000|000000|99999"
+    assert (
+        verbs._sort_index({"pageIndex": 150000, "rects": [[0, 120000, 10, 130000]]})
+        == "99999|000000|00000"
+    )
+    high = verbs._sort_index({"pageIndex": 2, "rects": [[10, 700, 200, 720]]})
+    low = verbs._sort_index({"pageIndex": 2, "rects": [[10, 100, 200, 120]]})
+    assert high < low
 
 
 def test_verify_fields_rejects_arbitrary_substring_false_positive(zotero, session):
