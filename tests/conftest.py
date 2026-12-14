@@ -639,7 +639,7 @@ class FakeCookjohn(CookjohnClient):
     def _search_collections(self, arguments: dict):
         query = (arguments.get("q") or "").casefold()
         return [
-            {"key": k, "name": n, "parentCollection": None}
+            {"key": k, "name": n, "parentCollection": self.builder.collection_parent(k)}
             for k, n in self._collection_rows()
             if query in n.casefold()
         ]

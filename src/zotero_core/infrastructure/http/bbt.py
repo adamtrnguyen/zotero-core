@@ -39,7 +39,10 @@ class BetterBibTeXClient:
         try:
             with urllib.request.urlopen(request, timeout=self.timeout) as response:
                 payload = json.load(response)
-        except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, json.JSONDecodeError):
+        except urllib.error.HTTPError as exc:
+            exc.close()
+            return None
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError):
             return None
         if not isinstance(payload, dict):
             return None

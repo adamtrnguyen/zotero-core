@@ -41,6 +41,10 @@ a third time.
 
 from __future__ import annotations
 
+from zotero_core.domain.services.gates import (
+    aggregate_duplicate_verdict,
+    classify_duplicate_candidate,
+)
 from zotero_core.domain.services.identifiers import _calibre_uuids, clean_doi, clean_isbn
 from zotero_core.domain.services.policy import normalize_title as _norm_title
 from zotero_core.domain.services.policy import surname_of as _surname
@@ -95,10 +99,16 @@ def check_duplicate(
         # multiplies rows, which is the mistake calibre-core documents in its own
         # duplicate check.
         first_authors = {
-            key: _norm_title(last or name or "")
-            for key, last, name in conn.execute(
+            key: _surname(
+                {
+                    "lastName": last or "",
+                    "firstName": first or "",
+                    "name": (last or "") if field_mode == 1 else "",
+                }
+            )
+            for key, last, first, field_mode in conn.execute(
                 """
-                SELECT i.key, c.lastName, c.firstName
+                SELECT i.key, c.lastName, c.firstName, c.fieldMode
                   FROM items i
                   JOIN itemCreators ic ON ic.itemID = i.itemID AND ic.orderIndex = 0
                   JOIN creators c ON c.creatorID = ic.creatorID
@@ -117,9 +127,15 @@ def check_duplicate(
     want_surname = _surname(creators[0]) if creators else ""
 
     signals: list[dict] = []
+    candidate_verdicts: list[str] = []
     for key, row_title, row_doi, row_isbn, row_extra, deleted in rows:
         trashed = bool(deleted)
-        if want_doi and clean_doi(row_doi) == want_doi:
+        doi_match = bool(want_doi and clean_doi(row_doi) == want_doi)
+        isbn_match = bool(want_isbn and clean_isbn(row_isbn) == want_isbn)
+        uuid_match = bool(want_uuid and want_uuid in {u.lower() for u in _calibre_uuids(row_extra)})
+        title_match = bool(want_title and _norm_title(row_title or "") == want_title)
+        surname_match = bool(want_surname and first_authors.get(key) == want_surname)
+        if doi_match:
             signals.append(
                 {
                     "signal": "doi",
@@ -128,7 +144,7 @@ def check_duplicate(
                     "detail": f"DOI {want_doi} on {row_title!r}",
                 }
             )
-        if want_isbn and clean_isbn(row_isbn) == want_isbn:
+        if isbn_match:
             signals.append(
                 {
                     "signal": "isbn",
@@ -137,7 +153,7 @@ def check_duplicate(
                     "detail": f"ISBN {want_isbn} on {row_title!r}",
                 }
             )
-        if want_uuid and want_uuid in {u.lower() for u in _calibre_uuids(row_extra)}:
+        if uuid_match:
             signals.append(
                 {
                     "signal": "calibre-uuid",
@@ -146,15 +162,7 @@ def check_duplicate(
                     "detail": f"calibre-uuid {want_uuid} on {row_title!r}",
                 }
             )
-        if (
-            want_title
-            and _norm_title(row_title or "") == want_title
-            # Require the surname to match too, or every "Introduction" collides.
-            # An absent surname on either side makes this signal unavailable rather
-            # than automatically true.
-            and want_surname
-            and first_authors.get(key) == want_surname
-        ):
+        if title_match and surname_match:
             signals.append(
                 {
                     "signal": "title+author",
@@ -163,11 +171,18 @@ def check_duplicate(
                     "detail": f"{row_title!r} — {want_surname}",
                 }
             )
+        candidate_verdicts.append(
+            classify_duplicate_candidate(
+                doi_match=doi_match,
+                isbn_match=isbn_match,
+                uuid_match=uuid_match,
+                title_match=title_match,
+                surname_match=surname_match,
+                trashed=trashed,
+            )
+        )
 
-    live = [s for s in signals if not s["trashed"]]
-    hard = [s for s in live if s["signal"] in ("doi", "isbn", "calibre-uuid")]
-    soft = [s for s in live if s["signal"] == "title+author"]
-    verdict = "block" if hard else ("warn" if soft else "ok")
+    verdict = aggregate_duplicate_verdict(candidate_verdicts)
     return {"verdict": verdict, "signals": signals, "read_mode": read_mode}
 
 

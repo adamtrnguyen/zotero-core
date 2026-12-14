@@ -239,12 +239,14 @@ class ZoteroItemStore:
     # what is there first, and the write path has to be able to record it.
     # ----------------------------------------------------------------------
 
-    def item_tags(self, keys: list[str] | tuple[str, ...]) -> dict[str, tuple[str, ...]]:
-        """Tags per item key, sorted. Keys with no tags map to an empty tuple."""
+    def item_tags_with_mode(
+        self, keys: list[str] | tuple[str, ...]
+    ) -> tuple[dict[str, tuple[str, ...]], ReadMode]:
+        """Tags per item key, sorted, paired with the read mode that answered."""
         wanted = list(dict.fromkeys(keys))
         if not wanted:
-            return {}
-        conn, _ = self._connect()
+            return {}, ReadMode.NONE
+        conn, mode = self._connect()
         try:
             placeholders = ",".join("?" * len(wanted))
             rows = conn.execute(
@@ -262,10 +264,15 @@ class ZoteroItemStore:
         out: dict[str, list[str]] = {k: [] for k in wanted}
         for key, name in rows:
             out[key].append(name)
-        return {k: tuple(sorted(v)) for k, v in out.items()}
+        return {k: tuple(sorted(v)) for k, v in out.items()}, mode
+
+    def item_tags(self, keys: list[str] | tuple[str, ...]) -> dict[str, tuple[str, ...]]:
+        """Tags per item key, sorted. Keys with no tags map to an empty tuple."""
+        tags, _ = self.item_tags_with_mode(keys)
+        return tags
 
     def all_tags(self) -> tuple[tuple[TagUsage, ...], str]:
-        """Every tag in this library with the number of items carrying it.
+        """Every tag in this library with the number of live items carrying it.
 
         Scoped to `library_id` like every other read here -- an unscoped version would mix
         a group library's vocabulary into the personal one, which is exactly the shape of
@@ -283,6 +290,7 @@ class ZoteroItemStore:
                   JOIN itemTags it ON it.tagID = t.tagID
                   JOIN items i ON i.itemID = it.itemID
                  WHERE i.libraryID = ?
+                   AND i.itemID NOT IN (SELECT itemID FROM deletedItems)
                  GROUP BY t.tagID
                  ORDER BY n DESC, t.name COLLATE NOCASE
                 """,
@@ -293,7 +301,7 @@ class ZoteroItemStore:
         return tuple(TagUsage(name=r[0], item_count=int(r[1])) for r in rows), read_mode
 
     def items_with_tag(self, name: str) -> tuple[tuple[str, ...], str]:
-        """Item keys carrying EXACTLY this tag name, case-sensitively.
+        """Live item keys carrying EXACTLY this tag name, case-sensitively.
 
         Case-SENSITIVE on purpose, and it is the whole point: `art` and `Art` are two
         different rows in `tags`, and a merge has to address them separately. A
@@ -308,7 +316,9 @@ class ZoteroItemStore:
                   FROM items i
                   JOIN itemTags it ON it.itemID = i.itemID
                   JOIN tags t ON t.tagID = it.tagID
-                 WHERE i.libraryID = ? AND t.name = ?
+                 WHERE i.libraryID = ?
+                   AND t.name = ?
+                   AND i.itemID NOT IN (SELECT itemID FROM deletedItems)
                  ORDER BY i.key
                 """,
                 (self.library_id, name),
@@ -317,11 +327,11 @@ class ZoteroItemStore:
             conn.close()
         return tuple(r[0] for r in rows), read_mode
 
-    def item_fields(self, key: str) -> dict[str, str]:
-        """Every populated metadata field on one item, as {fieldName: value}."""
-        conn, _ = self._connect()
+    def item_fields_with_mode(self, key: str) -> tuple[dict[str, str], ReadMode]:
+        """Every populated metadata field on one item, paired with the read mode."""
+        conn, mode = self._connect()
         try:
-            return dict(
+            fields = dict(
                 conn.execute(
                     """
                     SELECT f.fieldName, v.value
@@ -334,8 +344,14 @@ class ZoteroItemStore:
                     (self.library_id, key),
                 )
             )
+            return fields, mode
         finally:
             conn.close()
+
+    def item_fields(self, key: str) -> dict[str, str]:
+        """Every populated metadata field on one item, as {fieldName: value}."""
+        fields, _ = self.item_fields_with_mode(key)
+        return fields
 
     def pdf_attachments(
         self,
@@ -461,16 +477,9 @@ class ZoteroItemStore:
             conn.close()
         return dict(rows)
 
-    def item_creators(self, key: str) -> tuple[dict[str, str], ...]:
-        """Creators on one item, IN ORDER.
-
-        Order is part of the data -- first author is not an arbitrary member of a
-        set -- so this returns a tuple ordered by `itemCreators.orderIndex` rather
-        than a dict. `fieldMode = 1` is Zotero's single-field name (organisations),
-        which is why an institutional author comes back as `name` rather than a
-        split first/last.
-        """
-        conn, _ = self._connect()
+    def item_creators_with_mode(self, key: str) -> tuple[tuple[dict[str, str], ...], ReadMode]:
+        """Creators on one item, IN ORDER, paired with the read mode that answered."""
+        conn, mode = self._connect()
         try:
             rows = conn.execute(
                 """
@@ -498,7 +507,19 @@ class ZoteroItemStore:
                         "lastName": last or "",
                     }
                 )
-        return tuple(creators)
+        return tuple(creators), mode
+
+    def item_creators(self, key: str) -> tuple[dict[str, str], ...]:
+        """Creators on one item, IN ORDER.
+
+        Order is part of the data -- first author is not an arbitrary member of a
+        set -- so this returns a tuple ordered by `itemCreators.orderIndex` rather
+        than a dict. `fieldMode = 1` is Zotero's single-field name (organisations),
+        which is why an institutional author comes back as `name` rather than a
+        split first/last.
+        """
+        creators, _ = self.item_creators_with_mode(key)
+        return creators
 
     def attachment_info(self, attachment_key: str, *, base_path: str | Path | None = None) -> dict:
         """Where one attachment's file actually is, and whether it is there.

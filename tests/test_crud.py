@@ -541,16 +541,35 @@ def test_zoteros_own_normalisation_is_not_reported_as_a_failed_write(session, zo
     assert "disagreed" not in out["verification"]
 
 
-def test_a_field_with_no_trace_of_the_write_is_still_unverified(session, zotero, tmp_path):
-    """The normalisation tolerance must not swallow a write that did not land at all."""
+def test_a_field_with_no_trace_of_the_write_is_caught_live_and_unverified_on_snapshot(
+    session, zotero, tmp_path, monkeypatch
+):
+    """The normalisation tolerance must not swallow a write that did not land at all:
+    a LIVE read raises VERIFICATION_FAILED, while a SNAPSHOT read reports unverified."""
+    from zotero_core.domain.read_mode import ReadMode
+
     zotero.add("ABCD2345", "A Paper", fields={"date": "1999"})
+    with pytest.raises(WriteBlocked) as exc:
+        update_metadata(
+            "ABCD2345",
+            {"date": "2026"},
+            journal_dir=str(tmp_path / "j"),
+            session=replace(session, cookjohn=FakeCookjohn(zotero, apply=False)),
+        )
+    assert exc.value.code == Reason.VERIFICATION_FAILED
+    assert exc.value.detail["disagreed"] == ["date"]
+
+    store = zotero.store()
+    real_connect = store._connect
+    monkeypatch.setattr(store, "_connect", lambda: (real_connect()[0], ReadMode.SNAPSHOT))
     out = update_metadata(
         "ABCD2345",
         {"date": "2026"},
         journal_dir=str(tmp_path / "j"),
-        session=replace(session, cookjohn=FakeCookjohn(zotero, apply=False)),
+        session=replace(session, store=store, cookjohn=FakeCookjohn(zotero, apply=False)),
     )
     assert out["verification"]["verified"] == "unverified"
+    assert out["verification"]["read_mode"] == ReadMode.SNAPSHOT
     assert out["verification"]["disagreed"] == ["date"]
 
 
@@ -614,16 +633,33 @@ def test_a_type_that_maps_nothing_still_compares_names_literally(session, zotero
     assert zotero.fields_of("ABCD2345")["publicationTitle"] == "JMLR"
 
 
-def test_the_remap_does_not_rescue_a_write_that_never_landed(zotero, tmp_path, session):
-    """The mapping tolerance must not swallow a failed write the way strict equality must
-    not produce false alarms. A conferencePaper whose plugin applied nothing is still
-    `disagreed`, and the field is not reported as merely relocated."""
+def test_the_remap_does_not_rescue_a_write_that_never_landed(
+    zotero, tmp_path, session, monkeypatch
+):
+    """The mapping tolerance must not swallow a failed write: LIVE raises VERIFICATION_FAILED,
+    SNAPSHOT reports `unverified` with `disagreed` and without `mapped_to_type_field`."""
+    from zotero_core.domain.read_mode import ReadMode
+
     zotero.add("ABCD2345", "A Paper", item_type="conferencePaper")
+    with pytest.raises(WriteBlocked) as exc:
+        update_metadata(
+            "ABCD2345",
+            {"publicationTitle": "NeurIPS 2026"},
+            journal_dir=str(tmp_path / "j"),
+            session=replace(session, cookjohn=FakeCookjohn(zotero, apply=False)),
+        )
+    assert exc.value.code == Reason.VERIFICATION_FAILED
+    assert exc.value.detail["disagreed"] == ["publicationTitle"]
+    assert "mapped_to_type_field" not in exc.value.detail
+
+    store = zotero.store()
+    real_connect = store._connect
+    monkeypatch.setattr(store, "_connect", lambda: (real_connect()[0], ReadMode.SNAPSHOT))
     out = update_metadata(
         "ABCD2345",
         {"publicationTitle": "NeurIPS 2026"},
         journal_dir=str(tmp_path / "j"),
-        session=replace(session, cookjohn=FakeCookjohn(zotero, apply=False)),
+        session=replace(session, store=store, cookjohn=FakeCookjohn(zotero, apply=False)),
     )
     assert out["verification"]["verified"] == "unverified"
     assert out["verification"]["disagreed"] == ["publicationTitle"]
@@ -1027,6 +1063,7 @@ def test_creator_verification_notices_a_reordering(zotero):
     """Order is meaning: first-author order drives duplicate detection, so the same
     creators in a different order is a real difference, not cosmetic."""
     from zotero_core.application.services.verbs import _verify_creators
+    from zotero_core.domain.read_mode import ReadMode
 
     zotero.add("ABCD2345", "A Paper")
     zotero.replace_creators(
@@ -1036,14 +1073,19 @@ def test_creator_verification_notices_a_reordering(zotero):
             {"creatorType": "author", "lastName": "First"},
         ],
     )
-    verdict = _verify_creators(
-        zotero.store(),
-        "ABCD2345",
-        [
-            {"creatorType": "author", "lastName": "First"},
-            {"creatorType": "author", "lastName": "Second"},
-        ],
-    )
+    wanted = [
+        {"creatorType": "author", "lastName": "First"},
+        {"creatorType": "author", "lastName": "Second"},
+    ]
+    with pytest.raises(WriteBlocked) as exc:
+        _verify_creators(zotero.store(), "ABCD2345", wanted)
+    assert exc.value.code == Reason.VERIFICATION_FAILED
+    assert "DIFFERENT ORDER" in exc.value.detail["note"]
+
+    snap_store = zotero.store()
+    real_connect = snap_store._connect
+    snap_store._connect = lambda: (real_connect()[0], ReadMode.SNAPSHOT)  # type: ignore[method-assign]
+    verdict = _verify_creators(snap_store, "ABCD2345", wanted)
     assert verdict["verified"] == "unverified"
     assert "DIFFERENT ORDER" in verdict["note"]
 
@@ -1060,13 +1102,24 @@ def test_delete_collection_confirms_the_collection_is_gone(zotero, session):
     assert out["verification"]["read_mode"]
 
 
-def test_delete_verification_reports_unverified_rather_than_failed(zotero, session):
-    """A "still there" read is NOT proof the delete failed -- it may be an immutable
-    snapshot taken before the commit. Claiming failure would send the caller to rebuild
-    a collection that is already gone, under a NEW key, re-filing every member."""
+def test_delete_verification_reports_unverified_on_snapshot_and_fails_live(
+    zotero, session, monkeypatch
+):
+    """A "still there" snapshot read is `unverified`; a live read is `VERIFICATION_FAILED`."""
     from zotero_core.application.services.collections import _verify_gone
+    from zotero_core.domain.read_mode import ReadMode
+    from zotero_core.infrastructure.sqlite import connect as sqlite_connect
 
     key = zotero.add_collection("Still Here")
+    with pytest.raises(WriteBlocked) as exc:
+        _verify_gone(session.collections, key)
+    assert exc.value.code == Reason.VERIFICATION_FAILED
+
+    real_open = sqlite_connect.open_readonly
+    monkeypatch.setattr(
+        "zotero_core.infrastructure.sqlite.collections.open_readonly",
+        lambda *a, **k: (real_open(*a, **k)[0], ReadMode.SNAPSHOT),
+    )
     verdict = _verify_gone(session.collections, key)
     assert verdict["verified"] == "unverified"
     assert "snapshot" in verdict["note"]
@@ -1084,14 +1137,26 @@ def test_update_collection_verifies_the_new_name(zotero, session):
     assert out["verification"]["verified"] is True
 
 
-def test_collection_verification_only_checks_what_was_set(zotero, session):
+def test_collection_verification_only_checks_what_was_set(zotero, session, monkeypatch):
     """`name=None` means "do not check the name", not "expect no name" -- checking a
     field the caller never set would invent a failure."""
     from zotero_core.application.services.collections import _verify_collection
+    from zotero_core.domain.read_mode import ReadMode
+    from zotero_core.infrastructure.sqlite import connect as sqlite_connect
 
     key = zotero.add_collection("Named")
     assert _verify_collection(session.collections, key)["verified"] is True
     assert _verify_collection(session.collections, key, name="Named")["verified"] is True
+    with pytest.raises(WriteBlocked) as exc:
+        _verify_collection(session.collections, key, name="Wrong")
+    assert exc.value.code == Reason.VERIFICATION_FAILED
+    assert exc.value.detail["disagreed"]["name"] == {"expected": "Wrong", "found": "Named"}
+
+    real_open = sqlite_connect.open_readonly
+    monkeypatch.setattr(
+        "zotero_core.infrastructure.sqlite.collections.open_readonly",
+        lambda *a, **k: (real_open(*a, **k)[0], ReadMode.SNAPSHOT),
+    )
     bad = _verify_collection(session.collections, key, name="Wrong")
     assert bad["verified"] == "unverified"
     assert bad["disagreed"]["name"] == {"expected": "Wrong", "found": "Named"}
@@ -1133,17 +1198,27 @@ def test_remove_items_reports_which_were_never_there(zotero, session):
     assert out["verification"]["verified"] is True
 
 
-def test_membership_verification_runs_in_both_directions(zotero, session):
+def test_membership_verification_runs_in_both_directions(zotero, session, monkeypatch):
     from zotero_core.application.services.collections import _verify_membership
+    from zotero_core.domain.read_mode import ReadMode
+    from zotero_core.infrastructure.sqlite import connect as sqlite_connect
 
     coll = zotero.add_collection("Papers")
     zotero.add("ABCD2345", "One")
     zotero.add_to_collection("ABCD2345", coll)
-    # the COLLECTION catalogue, not the item store: this helper reads membership, and
-    # taking the item store was what let it be handed something with no `.items()`.
     store = session.collections
 
     assert _verify_membership(store, coll, ["ABCD2345"], present=True)["verified"] is True
+    with pytest.raises(WriteBlocked) as exc:
+        _verify_membership(store, coll, ["ABCD2345"], present=False)
+    assert exc.value.code == Reason.VERIFICATION_FAILED
+    assert exc.value.detail["still_in_collection"] == ["ABCD2345"]
+
+    real_open = sqlite_connect.open_readonly
+    monkeypatch.setattr(
+        "zotero_core.infrastructure.sqlite.collections.open_readonly",
+        lambda *a, **k: (real_open(*a, **k)[0], ReadMode.SNAPSHOT),
+    )
     absent = _verify_membership(store, coll, ["ABCD2345"], present=False)
     assert absent["verified"] == "unverified"
     assert absent["still_in_collection"] == ["ABCD2345"]
@@ -1163,19 +1238,22 @@ def test_link_attachment_verifies_the_file_is_actually_there(zotero, tmp_path, s
     assert v["file"] in {"present", "unresolved"}
 
 
-def test_attachment_verification_flags_a_missing_file_as_unverified(zotero):
-    """A row that exists whose file does not is exactly the dangling-link shape.
-
-    `stored=True` on purpose: a STORED attachment resolves to storage/<key>/, which is
-    absolute and globbable, so absence is knowable. A LINKED one here would be stored
-    relative to Zotero's base directory, and the honest answer for that is `unresolved`
-    rather than `missing` -- see the next test.
-    """
+def test_attachment_verification_flags_a_missing_file_live_and_snapshot(zotero):
+    """A row that exists whose file does not is a dangling link: LIVE fails, SNAPSHOT unverified."""
     from zotero_core.application.services.verbs import _verify_attachment
+    from zotero_core.domain.read_mode import ReadMode
 
     zotero.add("PARENT12", "The Parent", item_type="book")
     zotero.add("ATTACH01", item_type="attachment", parent="PARENT12", title="", stored=True)
-    verdict = _verify_attachment(zotero.store(), "ATTACH01", "PARENT12", expect_file=True)
+    with pytest.raises(WriteBlocked) as exc:
+        _verify_attachment(zotero.store(), "ATTACH01", "PARENT12", expect_file=True)
+    assert exc.value.code == Reason.VERIFICATION_FAILED
+    assert exc.value.detail["file"] == "missing"
+
+    snap_store = zotero.store()
+    real_connect = snap_store._connect
+    snap_store._connect = lambda: (real_connect()[0], ReadMode.SNAPSHOT)  # type: ignore[method-assign]
+    verdict = _verify_attachment(snap_store, "ATTACH01", "PARENT12", expect_file=True)
     assert verdict["verified"] == "unverified"
     assert verdict["file"] == "missing"
 
@@ -1195,11 +1273,20 @@ def test_a_relative_linked_path_is_unresolved_not_missing(zotero):
 
 def test_attachment_verification_catches_a_wrong_parent(zotero):
     from zotero_core.application.services.verbs import _verify_attachment
+    from zotero_core.domain.read_mode import ReadMode
 
     zotero.add("PARENT12", "The Parent", item_type="book")
     zotero.add("OTHER123", "Another", item_type="book")
     zotero.add("ATTACH01", item_type="attachment", parent="PARENT12", title="")
-    verdict = _verify_attachment(zotero.store(), "ATTACH01", "OTHER123", expect_file=True)
+    with pytest.raises(WriteBlocked) as exc:
+        _verify_attachment(zotero.store(), "ATTACH01", "OTHER123", expect_file=True)
+    assert exc.value.code == Reason.VERIFICATION_FAILED
+    assert "expected parent" in exc.value.detail["disagreed"]
+
+    snap_store = zotero.store()
+    real_connect = snap_store._connect
+    snap_store._connect = lambda: (real_connect()[0], ReadMode.SNAPSHOT)  # type: ignore[method-assign]
+    verdict = _verify_attachment(snap_store, "ATTACH01", "OTHER123", expect_file=True)
     assert verdict["verified"] == "unverified"
     assert "expected parent" in verdict["disagreed"]
 

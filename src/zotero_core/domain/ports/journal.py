@@ -37,4 +37,12 @@ class Journal(Protocol):
         journal_dir: str | None = None,
     ) -> str: ...
 
+    def mark_aborted(
+        self,
+        manifest_path: str,
+        *,
+        reason: str,
+        status: str = "aborted",
+    ) -> None: ...
+
     def copy_database(self, dest_dir: str | None, db_path) -> dict: ...

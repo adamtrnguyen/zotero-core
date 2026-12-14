@@ -43,10 +43,17 @@ from pathlib import Path
 
 from zotero_core.infrastructure.sqlite.connect import backup_database
 
-# Ephemeral on purpose. The manifest exists to undo a mistake noticed in the same
-# sitting; the DURABLE undo for a trash is Zotero's own trash, which lives in the
-# database until someone empties it. Same convention as calibre-core's backup dir.
-DEFAULT_JOURNAL_DIR = "/tmp/zotero-write-journal"
+# User-private by default (0o700 dir, 0o600 manifests). Ephemeral per sitting; the
+# durable undo for trashed items lives in Zotero's own trash until emptied.
+DEFAULT_JOURNAL_DIR = str(Path.home() / ".local" / "state" / "zotero-core" / "journal")
+
+
+def _ensure_private_dir(path: str) -> None:
+    os.makedirs(path, mode=0o700, exist_ok=True)
+    try:
+        os.chmod(path, 0o700)
+    except OSError:
+        pass
 
 
 def write_manifest(
@@ -56,45 +63,65 @@ def write_manifest(
     inverse: str | None = None,
     journal_dir: str | None = None,
 ) -> str:
-    """Write one manifest and return its path.
+    """Write one manifest atomically (`O_CREAT | O_EXCL`, `0o600`) and return its path.
 
-    `journal_dir=None` resolves `DEFAULT_JOURNAL_DIR` at CALL time, not as a default
-    argument, so redirecting the constant (as the test suite does) takes effect and test
-    manifests stay out of the shared journal.
-
-    `before` is whatever the operation is about to overwrite, in whatever shape that
-    operation's undo needs -- deliberately not a fixed schema, because a tag
-    replacement and a collection deletion do not have prior states of the same shape,
-    and flattening them into one would lose the part that matters.
-
-    `inverse` is a literal call string. Prose like "restore it in the GUI" is not an
-    undo; something a human can paste is.
+    `journal_dir=None` resolves `DEFAULT_JOURNAL_DIR` at call time so test redirects
+    take effect. Atomic exclusive open prevents TOCTOU races and symlink following.
     """
     journal_dir = journal_dir or DEFAULT_JOURNAL_DIR
-    os.makedirs(journal_dir, exist_ok=True)
-    # Microseconds within the second, from ONE clock reading: two writes inside the same
-    # second are ordinary (a write and its undo), and undo orders manifests by this stamp.
-    # A taken name is bumped rather than overwritten.
+    _ensure_private_dir(journal_dir)
     now_ns = time.time_ns()
     seconds, micros = divmod(now_ns // 1000, 1_000_000)
+    payload = {
+        "op": op,
+        "written_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        "inverse": inverse,
+        "before": before,
+    }
     while True:
         stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(seconds)) + f"-{micros:06d}"
         path = os.path.join(journal_dir, f"{op}-{stamp}.json")
-        if not os.path.exists(path):
-            break
-        seconds, micros = divmod(seconds * 1_000_000 + micros + 1, 1_000_000)
-    with open(path, "w") as handle:
-        json.dump(
-            {
-                "op": op,
-                "written_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-                "inverse": inverse,
-                "before": before,
-            },
-            handle,
-            indent=2,
-        )
-    return path
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            seconds, micros = divmod(seconds * 1_000_000 + micros + 1, 1_000_000)
+            continue
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, indent=2)
+        return path
+
+
+def mark_manifest_aborted(
+    manifest_path: str,
+    *,
+    reason: str,
+    status: str = "aborted",
+) -> None:
+    """Mark a manifest non-replayable after a failed or rolled-back write.
+
+    Preserves the audit record on disk while preventing `replay.undo()` from
+    replaying a phantom write that never took effect.
+    """
+    try:
+        with open(manifest_path, encoding="utf-8") as handle:
+            payload = json.load(handle)
+    except (OSError, json.JSONDecodeError):
+        return
+    if not isinstance(payload, dict):
+        return
+    payload["status"] = status
+    payload["aborted_reason"] = reason
+    tmp_path = f"{manifest_path}.tmp.{os.getpid()}.{time.time_ns()}"
+    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, indent=2)
+        os.replace(tmp_path, manifest_path)
+    except OSError:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
 
 
 def copy_database(dest_dir: str | None, db_path) -> dict:
@@ -105,18 +132,17 @@ def copy_database(dest_dir: str | None, db_path) -> dict:
     `sqlite.connect.backup_database`: SQLite's backup API from a read-only connection
     when one can read, else a byte copy of the main file with its `-wal` / `-journal`
     named so the copy opens with them. `method` says which.
-
-    Off by default everywhere. Restoring it requires closing Zotero and discards
-    every unrelated change made since it was taken.
-
-    `dest_dir=None` resolves `DEFAULT_JOURNAL_DIR` here, exactly as `write_manifest`
-    does. Verbs reach this through `FileJournal.copy_database`, which substitutes the
-    journal's own `default_dir` first.
     """
     dest_dir = dest_dir or DEFAULT_JOURNAL_DIR
-    os.makedirs(dest_dir, exist_ok=True)
-    stamp = time.strftime("%Y%m%d-%H%M%S")
-    dest = os.path.join(dest_dir, f"zotero.sqlite.backup-{stamp}")
+    _ensure_private_dir(dest_dir)
+    now_ns = time.time_ns()
+    seconds, micros = divmod(now_ns // 1000, 1_000_000)
+    while True:
+        stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(seconds)) + f"-{micros:06d}"
+        dest = os.path.join(dest_dir, f"zotero.sqlite.backup-{stamp}")
+        if not os.path.exists(dest):
+            break
+        seconds, micros = divmod(seconds * 1_000_000 + micros + 1, 1_000_000)
     method, companions = backup_database(Path(db_path), Path(dest))
     out: dict = {
         "database": dest,
@@ -129,20 +155,10 @@ def copy_database(dest_dir: str | None, db_path) -> dict:
 
 
 class FileJournal:
-    """The filesystem implementation of `domain.ports.journal.Journal`.
+    """The filesystem implementation of `domain.ports.journal.Journal`."""
 
-    An OBJECT wrapping the two functions above, because a port needs something to inject
-    and a module is not injectable. The functions stay module-level: they are still the
-    implementation and still importable. This class only gives the application layer
-    something to hold that is not an import.
-
-    Satisfies the port STRUCTURALLY -- it does not import it. That is what keeps the
-    dependency pointing one way: the port describes the need, and infrastructure happens
-    to meet it without ever naming it.
-    """
-
-    def __init__(self, default_dir: str = DEFAULT_JOURNAL_DIR):
-        self.default_dir = default_dir
+    def __init__(self, default_dir: str | None = None):
+        self.default_dir = default_dir or DEFAULT_JOURNAL_DIR
 
     def write_manifest(
         self,
@@ -152,10 +168,18 @@ class FileJournal:
         inverse: str | None = None,
         journal_dir: str | None = None,
     ) -> str:
-        # Default to THIS journal's directory, the one undo reads (replay.list_entries).
         return write_manifest(
             op, before=before, inverse=inverse, journal_dir=journal_dir or self.default_dir
         )
+
+    def mark_aborted(
+        self,
+        manifest_path: str,
+        *,
+        reason: str,
+        status: str = "aborted",
+    ) -> None:
+        mark_manifest_aborted(manifest_path, reason=reason, status=status)
 
     def copy_database(self, dest_dir: str | None, db_path) -> dict:
         return copy_database(dest_dir or self.default_dir, db_path)

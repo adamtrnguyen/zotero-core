@@ -27,6 +27,7 @@ class Reason:
     # library state
     UNKNOWN_ITEM_KEYS = "unknown_item_keys"
     UNKNOWN_COLLECTION_KEY = "unknown_collection_key"
+    COLLECTION_CYCLE = "collection_cycle"
     ALREADY_TRASHED = "already_trashed"
     NOT_TRASHED = "not_trashed"
     NOTHING_TO_DO = "nothing_to_do"

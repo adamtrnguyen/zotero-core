@@ -33,6 +33,7 @@ from pathlib import Path
 
 from zotero_core.domain.annotation_type import label_for
 from zotero_core.domain.entities.models import AnnotationHit, FulltextHit, ItemHit
+from zotero_core.domain.read_mode import ReadMode
 from zotero_core.domain.services.identity import is_key
 from zotero_core.domain.services.policy import (
     DEFAULT_FUZZY_THRESHOLD,
@@ -92,7 +93,10 @@ SELECT ann.key,
   LEFT JOIN itemData dat ON dat.itemID = parent.itemID
        AND dat.fieldID = (SELECT fieldID FROM fields WHERE fieldName = 'title')
   LEFT JOIN itemDataValues v ON v.valueID = dat.valueID
- WHERE ann.itemID NOT IN (SELECT itemID FROM deletedItems)
+ WHERE ann.libraryID = :library_id
+   AND ann.itemID NOT IN (SELECT itemID FROM deletedItems)
+   AND att.itemID NOT IN (SELECT itemID FROM deletedItems)
+   AND (parent.itemID IS NULL OR parent.itemID NOT IN (SELECT itemID FROM deletedItems))
 """
 
 _WORD_ITEMS_SQL = """
@@ -112,7 +116,10 @@ SELECT att.itemID, att.key,
   LEFT JOIN itemData dat ON dat.itemID = parent.itemID
        AND dat.fieldID = (SELECT fieldID FROM fields WHERE fieldName = 'title')
   LEFT JOIN itemDataValues v ON v.valueID = dat.valueID
- WHERE att.itemID IN ({placeholders})
+ WHERE att.libraryID = ?
+   AND att.itemID IN ({placeholders})
+   AND att.itemID NOT IN (SELECT itemID FROM deletedItems)
+   AND (parent.itemID IS NULL OR parent.itemID NOT IN (SELECT itemID FROM deletedItems))
 """
 
 
@@ -146,7 +153,10 @@ class ZoteroSearchStore:
         if library_id == self.library_id:
             return self
         return ZoteroSearchStore(
-            self.db_path, library_id=library_id, busy_timeout_ms=self.busy_timeout_ms
+            self.db_path,
+            library_id=library_id,
+            busy_timeout_ms=self.busy_timeout_ms,
+            storage_dir=self.storage_dir,
         )
 
     def items(
@@ -167,7 +177,7 @@ class ZoteroSearchStore:
         """
         needle = query.strip()
         if not needle:
-            return (), ""
+            return (), ReadMode.NONE
         conn, read_mode = open_readonly(self.db_path, busy_timeout_ms=self.busy_timeout_ms)
         try:
             rows = conn.execute(_ITEMS_SQL, {"library_id": self.library_id}).fetchall()
@@ -237,7 +247,7 @@ class ZoteroSearchStore:
         """
         conn, read_mode = open_readonly(self.db_path, busy_timeout_ms=self.busy_timeout_ms)
         try:
-            rows = conn.execute(_ANNOTATIONS_SQL).fetchall()
+            rows = conn.execute(_ANNOTATIONS_SQL, {"library_id": self.library_id}).fetchall()
         finally:
             conn.close()
 
@@ -295,7 +305,7 @@ class ZoteroSearchStore:
         index_words = [w for w in normalize_title(query).split() if w]
         raw_words = [w for w in query.split() if w]
         if not index_words or not raw_words:
-            return (), ""
+            return (), ReadMode.NONE
 
         conn, read_mode = open_readonly(self.db_path, busy_timeout_ms=self.busy_timeout_ms)
         try:
@@ -313,7 +323,7 @@ class ZoteroSearchStore:
 
             placeholders = ",".join("?" for _ in candidates)
             sql = _ATTACHMENT_KEYS_SQL.format(placeholders=placeholders)
-            meta = conn.execute(sql, tuple(candidates)).fetchall()
+            meta = conn.execute(sql, (self.library_id, *candidates)).fetchall()
         finally:
             conn.close()
 

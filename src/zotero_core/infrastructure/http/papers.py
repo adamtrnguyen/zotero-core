@@ -174,6 +174,9 @@ class WebPaperResolver:
                 if final_url:
                     validate_http_url(final_url)
                 data = response.read(MAX_PDF_BYTES + 1)
+        except urllib.error.HTTPError as exc:
+            exc.close()
+            raise RuntimeError(f"PDF download failed: {exc}") from exc
         except (urllib.error.URLError, TimeoutError, ValueError) as exc:
             raise RuntimeError(f"PDF download failed: {exc}") from exc
         if len(data) > MAX_PDF_BYTES:
@@ -213,15 +216,17 @@ class WebPaperResolver:
                 {"url": url},
             ) from exc
         except urllib.error.HTTPError as exc:
+            status = exc.code
+            exc.close()
             raise WriteBlocked(
                 Reason.PAPER_UNRESOLVED,
-                f"{url} answered HTTP {exc.code}"
+                f"{url} answered HTTP {status}"
                 + (
                     " -- likely a bot wall; try the paper's DOI or arXiv URL"
-                    if exc.code in (401, 403, 429)
+                    if status in (401, 403, 429)
                     else ""
                 ),
-                {"url": url, "status": exc.code},
+                {"url": url, "status": status},
             ) from exc
         except (urllib.error.URLError, TimeoutError) as exc:
             raise WriteBlocked(

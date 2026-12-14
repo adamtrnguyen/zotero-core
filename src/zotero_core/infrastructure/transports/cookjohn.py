@@ -98,10 +98,12 @@ class CookjohnClient:
             with urllib.request.urlopen(request, timeout=self.timeout) as resp:
                 raw = resp.read().decode()
         except urllib.error.HTTPError as exc:
+            status = exc.code
+            exc.close()
             raise WriteBlocked(
                 Reason.COOKJOHN_REFUSED,
-                f"{method} returned HTTP {exc.code} from the zotero-mcp plugin",
-                {"url": self.url, "http_status": exc.code, "method": method},
+                f"{method} returned HTTP {status} from the zotero-mcp plugin",
+                {"url": self.url, "http_status": status, "method": method},
             ) from exc
         except OSError as exc:
             raise WriteBlocked(

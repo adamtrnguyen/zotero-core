@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 from zotero_core.application.results import rows
 from zotero_core.domain.entities.gui import ReaderContext, ReaderState, WindowState
 from zotero_core.domain.entities.models import Annotation, ZoteroSource
@@ -471,17 +473,7 @@ class ZoteroContext:
         """Better BibTeX keys, joined on. Split out so the envelope above reads as one
         thing rather than as two returns with a branch between them."""
         citekeys = self.bbt.citation_keys([source.parent_key for source in sources])
-        return [
-            ZoteroSource(
-                parent_key=source.parent_key,
-                attachment_key=source.attachment_key,
-                title=source.title,
-                authors=source.authors,
-                annotation_count=source.annotation_count,
-                citekey=citekeys.get(source.parent_key, ""),
-            )
-            for source in sources
-        ]
+        return [replace(source, citekey=citekeys.get(source.parent_key, "")) for source in sources]
 
     def get_open_reader_context(
         self,

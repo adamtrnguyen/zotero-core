@@ -50,82 +50,28 @@ side effect of setting a different one.
 from __future__ import annotations
 
 import json
+import math
 import os
+import re
 
 from zotero_core.application.results import ok
+from zotero_core.application.services.gates import (
+    check_keys,
+    finalize_verification,
+    find_collection,
+    require_items,
+    require_regular_item,
+)
 from zotero_core.application.services.session import WriteSession
+from zotero_core.domain.annotation_type import ANNOTATION_TYPE_NAMES
 from zotero_core.domain.errors import Reason, WriteBlocked
 from zotero_core.domain.ports.catalogue import Catalogue
+from zotero_core.domain.read_mode import ReadMode
+from zotero_core.domain.services.gates import partition_trash_batch
 from zotero_core.domain.services.identity import is_key
 
-# `write_metadata`'s own description: "Only works on regular items, not notes or
-# attachments." Enforced here rather than left to the plugin, because this package
-# can say WHICH item and what type it actually is.
-_NOT_REGULAR = ("note", "attachment", "annotation")
-
-
-# --------------------------------------------------------------------------
-# shared gates
-# --------------------------------------------------------------------------
-
-
-def check_keys(item_keys) -> list[str]:
-    """Normalise and shape-check a batch. Order preserved, duplicates dropped.
-
-    Duplicates are dropped rather than refused: asking to trash the same key twice is
-    a harmless caller-side accident, and passing it through would make the number of
-    keys sent disagree with the number of distinct items affected.
-    """
-    if isinstance(item_keys, str):
-        # A string is iterable, so without this `trash_items("ABCD2345")` becomes
-        # eight one-character keys and eight confusing shape failures.
-        item_keys = [item_keys]
-    keys = list(dict.fromkeys(item_keys or []))
-    if not keys:
-        raise WriteBlocked(Reason.NO_ITEM_KEYS, "no item keys given — refusing an empty write")
-    bad = [k for k in keys if not isinstance(k, str) or not is_key(k)]
-    if bad:
-        raise WriteBlocked(
-            Reason.MALFORMED_ITEM_KEY,
-            f"not Zotero item keys (expected 8 uppercase alphanumerics): {bad}",
-            {"malformed": bad, "given": keys},
-        )
-    return keys
-
-
-def require_items(store: Catalogue, keys: list[str]):
-    """Every key must resolve in the user library, or the whole batch is refused.
-
-    `linker/bootstrap.js` resolves each key with `Zotero.Items.getByLibraryAndKey`,
-    collects the ones that resolve, and 404s ONLY when none of them do (`if
-    (ids.length === 0)`). Give it five keys of which two are typos and it trashes
-    three, returns HTTP 200 `{"ok": true, "trashed": 3, "missing": [...]}`, and the
-    caller sees success. That is the same defect class as `calibredb add` exiting 0
-    having added nothing, and it is why resolution happens before the POST.
-
-    Scoped to the user library because that is what the plugin resolves against --
-    this database also holds six group libraries, and an unscoped precheck would
-    confirm keys the plugin then cannot find.
-    """
-    states = store.item_states(keys)
-    if states.missing:
-        raise WriteBlocked(
-            Reason.UNKNOWN_ITEM_KEYS,
-            f"no item in the user library for {list(states.missing)} — refusing the whole "
-            "batch, because the plugin would apply the rest and report success",
-            {"missing": list(states.missing), "given": keys, "read_mode": states.read_mode},
-        )
-    return states
-
-
-def _require_regular_item(states, key: str) -> None:
-    if states[key].item_type in _NOT_REGULAR:
-        raise WriteBlocked(
-            Reason.WRONG_ITEM_TYPE,
-            f"{key} is a {states[key].item_type}, and metadata fields only exist on "
-            "regular items — notes carry their content, attachments carry their file",
-            {"item_key": key, "item_type": states[key].item_type},
-        )
+_HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+_ZOTERO_DATE_PREFIX_RE = re.compile(r"^\d{4}-\d{2}-\d{2} (.+)$")
 
 
 # --------------------------------------------------------------------------
@@ -199,6 +145,8 @@ def create_item(
     """
     fields = _create_preflight(item_type, fields, collection_key, calibre_uuid)
     info = session.require("cookjohn")
+    if collection_key:
+        find_collection(session.cookjohn, collection_key)
     dup = session.duplicates.check(
         title=fields.get("title"),
         doi=fields.get("DOI"),
@@ -248,81 +196,98 @@ def create_item(
         result["collection"] = add_items_to_collection(collection_key, [item_key], session=session)
     # Verify by READING it back: the create is only real if the item resolves.
     after = session.store.item_states([item_key])
-    result["verification"] = {
-        "verified": bool(after[item_key].exists),
-        "read_mode": after.read_mode,
-    }
-    if not after[item_key].exists and not after.read_mode.is_snapshot:
-        raise WriteBlocked(
-            Reason.VERIFICATION_FAILED,
-            f"write_item reported {item_key} but no such item is in the library",
-            {"item_key": item_key, "reply": reply},
-        )
+    verdict_detail: dict = {}
+    if not after[item_key].exists:
+        verdict_detail["item_key"] = item_key
+        verdict_detail["reply"] = reply
+    result["verification"] = finalize_verification(
+        after.read_mode,
+        exists=bool(after[item_key].exists),
+        matched=True,
+        verdict=verdict_detail,
+        failure_message=f"write_item reported {item_key} but no such item is in the library",
+    )
     return result
 
 
 def _verify_attachment(
     store: Catalogue, attachment_key: str | None, parent_item_key: str, *, expect_file: bool
 ) -> dict:
-    """Confirm the attachment exists, hangs off the right parent, and has a FILE.
-
-    The file check is the point. Every other verification here asks whether a row landed;
-    this asks whether the thing the row promises is actually on disk: a linked attachment
-    pointing at a renamed directory looks like it has a PDF and opens to an error.
-
-    `expect_file=False` skips the file check (no current caller passes it; a linked URL, which
-    correctly has no file at all, would need it).
-
-    `file_exists: None` means UNRESOLVABLE, not missing: a path stored relative to
-    Zotero's base directory cannot be resolved from sqlite, because that base lives in
-    prefs.js. Reported as `unresolved` rather than folded into either verdict -- calling
-    it a failure would flag every base-relative linked attachment as broken.
-    """
+    """Confirm the attachment exists, hangs off the right parent, and has a FILE."""
     if not attachment_key:
-        return {
-            "verified": "unverified",
-            "note": "no attachment key came back, so there is nothing to read back",
-        }
+        return finalize_verification(
+            ReadMode.NONE,
+            exists=False,
+            matched=False,
+            verdict={"note": "no attachment key came back, so there is nothing to read back"},
+            failure_message="",
+        )
     states = store.item_states([attachment_key])
     state = states.get(attachment_key)
     if state is None or not state.exists:
-        return {
-            "verified": "unverified",
-            "read_mode": states.read_mode,
-            "note": (
-                "the attachment does not read back. If read_mode is immutable=1 this may "
-                "be a snapshot lagging the commit rather than a failed write"
-            ),
-        }
+        return finalize_verification(
+            states.read_mode,
+            exists=False,
+            matched=False,
+            verdict={
+                "note": (
+                    "the attachment does not read back. If read_mode is immutable=1 this may "
+                    "be a snapshot lagging the commit rather than a failed write"
+                ),
+            },
+            failure_message=f"attachment {attachment_key} did not read back in live database",
+        )
 
-    verdict: dict = {"verified": True, "read_mode": states.read_mode, "item_type": state.item_type}
+    verdict: dict = {"item_type": state.item_type}
     if state.item_type != "attachment":
-        verdict["verified"] = "unverified"
         verdict["disagreed"] = f"expected an attachment, found {state.item_type!r}"
-        return verdict
+        return finalize_verification(
+            states.read_mode,
+            exists=True,
+            matched=False,
+            verdict=verdict,
+            failure_message=verdict["disagreed"],
+        )
     if state.parent_key != parent_item_key:
-        verdict["verified"] = "unverified"
         verdict["disagreed"] = f"expected parent {parent_item_key!r}, found {state.parent_key!r}"
-        return verdict
+        return finalize_verification(
+            states.read_mode,
+            exists=True,
+            matched=False,
+            verdict=verdict,
+            failure_message=verdict["disagreed"],
+        )
 
     info = store.attachment_info(attachment_key)
     verdict["link_mode"] = info.get("link_mode")
     verdict["path"] = info.get("path")
     if not expect_file:
-        return verdict
+        return finalize_verification(
+            states.read_mode, exists=True, matched=True, verdict=verdict, failure_message=""
+        )
     if info.get("file_exists") is None:
         verdict["file"] = "unresolved"
         verdict["note"] = info.get("note", "the path could not be resolved from the database alone")
-    elif not info.get("file_exists"):
-        verdict["verified"] = "unverified"
+        return finalize_verification(
+            states.read_mode, exists=True, matched=True, verdict=verdict, failure_message=""
+        )
+    if not info.get("file_exists"):
         verdict["file"] = "missing"
         verdict["note"] = (
             "the attachment row exists but its file does not — this is the shape of a "
             "dangling link, which opens to an error in Zotero"
         )
-    else:
-        verdict["file"] = "present"
-    return verdict
+        return finalize_verification(
+            states.read_mode,
+            exists=True,
+            matched=False,
+            verdict=verdict,
+            failure_message=f"attachment {attachment_key} file is missing on disk",
+        )
+    verdict["file"] = "present"
+    return finalize_verification(
+        states.read_mode, exists=True, matched=True, verdict=verdict, failure_message=""
+    )
 
 
 def link_attachment(
@@ -332,18 +297,7 @@ def link_attachment(
     title: str | None = None,
     session: WriteSession,
 ) -> dict:
-    """Attach a file BY REFERENCE — no copy into ~/Zotero/storage.
-
-    This is the endpoint the linker plugin was written for and the reason it exists
-    at all: cookjohn's `write_item` import action makes a stored COPY, and the
-    Connector API only accepts raw bytes, so neither can link. For a 20 GB Calibre
-    library mirrored into Zotero that distinction is the whole feature.
-
-    The file must exist and the path must be ABSOLUTE. Zotero resolves a relative
-    path against its own working directory, not the caller's, so a relative path
-    produces an attachment that points at nothing -- and it fails silently, because
-    linking never reads the file.
-    """
+    """Attach a file BY REFERENCE — no copy into ~/Zotero/storage."""
     check_keys([parent_item_key])
     if not os.path.isabs(path):
         raise WriteBlocked(
@@ -352,10 +306,10 @@ def link_attachment(
             "own working directory, producing an attachment that points at nothing",
             {"path": path},
         )
-    if not os.path.exists(path):
+    if not os.path.isfile(path):
         raise WriteBlocked(
             Reason.FILE_NOT_FOUND,
-            f"no file at {path} — a linked attachment records the path without reading "
+            f"no regular file at {path} — a linked attachment records the path without reading "
             "it, so this would create a broken link that looks fine until it is opened",
             {"path": path},
         )
@@ -365,17 +319,18 @@ def link_attachment(
         "link-attachment",
         {"parentItemKey": parent_item_key, "path": path, "title": title or os.path.basename(path)},
     )
+    attachment_key = reply.get("attachmentKey")
     return ok(
         "link_attachment",
         transport="linker",
         parent_item_key=parent_item_key,
-        attachment_key=reply.get("attachmentKey"),
+        attachment_key=attachment_key,
         path=path,
         linker=reply,
         verification=_verify_attachment(
-            session.store, reply.get("attachmentKey"), parent_item_key, expect_file=True
+            session.store, attachment_key, parent_item_key, expect_file=True
         ),
-        undo_call=f"trash_items(['{reply.get('attachmentKey')}'])",
+        undo_call=f"trash_items(['{attachment_key}'])" if attachment_key else None,
         versions=info,
     )
 
@@ -387,17 +342,7 @@ def import_attachment(
     title: str | None = None,
     session: WriteSession,
 ) -> dict:
-    """Attach a file BY COPY into Zotero's storage. Contrast `link_attachment`.
-
-    Kept as a distinct verb rather than a flag because the choice has a lasting
-    consequence, not a stylistic one: an import duplicates the bytes into
-    `~/Zotero/storage` and those bytes then sync to the NAS over WebDAV. For a
-    library already on disk elsewhere that is the wrong default, which is why
-    ZoteroSuite built the linker at all.
-
-    The path must be ABSOLUTE, as for `link_attachment`: cookjohn reads it in Zotero's
-    process, whose working directory is not the caller's.
-    """
+    """Attach a file BY COPY into Zotero's storage. Contrast `link_attachment`."""
     check_keys([parent_item_key])
     if not os.path.isabs(path):
         raise WriteBlocked(
@@ -406,8 +351,8 @@ def import_attachment(
             "which is not this process's",
             {"path": path},
         )
-    if not os.path.exists(path):
-        raise WriteBlocked(Reason.FILE_NOT_FOUND, f"no file at {path}", {"path": path})
+    if not os.path.isfile(path):
+        raise WriteBlocked(Reason.FILE_NOT_FOUND, f"no regular file at {path}", {"path": path})
     info = session.require("cookjohn")
     require_items(session.store, [parent_item_key])
     arguments = {"action": "import", "parentItemKey": parent_item_key, "filePath": path}
@@ -416,8 +361,6 @@ def import_attachment(
     reply = session.cookjohn.call("write_item", arguments)
     attachment_key = session.cookjohn.find_key(reply)
     if not attachment_key:
-        # Refused, as `create_item` refuses: a success envelope with no key is one a caller
-        # cannot act on, and cannot tell from a failed import.
         raise WriteBlocked(
             Reason.COOKJOHN_RETURNED_NO_KEY,
             "cookjohn accepted the import but returned no attachment key — the file may "
@@ -434,6 +377,7 @@ def import_attachment(
         verification=_verify_attachment(
             session.store, attachment_key, parent_item_key, expect_file=True
         ),
+        undo_call=f"trash_items(['{attachment_key}'])",
         versions=info,
     )
 
@@ -443,36 +387,10 @@ def import_attachment(
 # --------------------------------------------------------------------------
 
 
-def update_metadata(
-    item_key: str,
-    fields: dict[str, str],
-    *,
-    journal_dir: str | None = None,
-    session: WriteSession,
-) -> dict:
-    """Set metadata fields on one regular item, journalling the previous values.
-
-    Fields MERGE -- only the named ones change -- so this is safe in the way
-    `replace_creators` is not. What is journalled is the previous value of each field
-    being written, which is the only record that an overwrite destroyed anything.
-
-    Refuses on notes, attachments and annotations, naming the actual type. cookjohn's
-    own description says metadata "only works on regular items"; catching it here
-    turns a plugin-side failure into a precondition with a reason.
-    """
-    check_keys([item_key])
-    if not fields:
-        raise WriteBlocked(
-            Reason.NOTHING_TO_DO,
-            "no fields given — refusing a no-op update",
-            {"item_key": item_key},
-        )
-    info = session.require("cookjohn")
-    states = require_items(session.store, [item_key])
-    _require_regular_item(states, item_key)
-
-    was = session.store.item_fields(item_key)
-    aliases = session.store.base_field_map(states[item_key].item_type)
+def _diff_metadata_fields(
+    was: dict[str, str], aliases: dict[str, str], fields: dict[str, str]
+) -> tuple[dict[str, str], list[str], bool]:
+    """Compute `(overwritten, added, all_unchanged)` honoring Zotero base-field mappings."""
 
     def _stored_key(name: str) -> str:
         if name in was:
@@ -482,20 +400,7 @@ def update_metadata(
             return mapped
         return name
 
-    unchanged = [k for k, v in fields.items() if was.get(_stored_key(k)) == v]
-    if len(unchanged) == len(fields):
-        raise WriteBlocked(
-            Reason.NOTHING_TO_DO,
-            f"every field already holds the given value on {item_key} — refusing a no-op write",
-            {"item_key": item_key, "fields": sorted(fields)},
-        )
-
-    # A field that DID NOT EXIST is not the same as a field holding "". Recording the
-    # absent ones as `""` and handing that back as the undo would write empty strings
-    # instead of removing the fields -- an inverse that leaves the item different from
-    # how it started. cookjohn's `write_metadata` takes strings and has no remove, so
-    # for those fields there IS no expressible inverse, and saying so is better than
-    # emitting one that quietly does the wrong thing.
+    all_unchanged = all(was.get(_stored_key(k)) == v for k, v in fields.items())
     overwritten: dict[str, str] = {}
     added: list[str] = []
     for k in fields:
@@ -505,6 +410,37 @@ def update_metadata(
         else:
             added.append(k)
     added.sort()
+    return overwritten, added, all_unchanged
+
+
+def update_metadata(
+    item_key: str,
+    fields: dict[str, str],
+    *,
+    journal_dir: str | None = None,
+    session: WriteSession,
+) -> dict:
+    """Set metadata fields on one regular item, journalling the previous values."""
+    check_keys([item_key])
+    if not fields:
+        raise WriteBlocked(
+            Reason.NOTHING_TO_DO,
+            "no fields given — refusing a no-op update",
+            {"item_key": item_key},
+        )
+    info = session.require("cookjohn")
+    states = require_items(session.store, [item_key])
+    require_regular_item(states, item_key)
+
+    was = session.store.item_fields(item_key)
+    aliases = session.store.base_field_map(states[item_key].item_type)
+    overwritten, added, all_unchanged = _diff_metadata_fields(was, aliases, fields)
+    if all_unchanged:
+        raise WriteBlocked(
+            Reason.NOTHING_TO_DO,
+            f"every field already holds the given value on {item_key} — refusing a no-op write",
+            {"item_key": item_key, "fields": sorted(fields)},
+        )
 
     manifest = session.journal.write_manifest(
         "update_metadata",
@@ -521,7 +457,19 @@ def update_metadata(
         inverse=(f"update_metadata({item_key!r}, {overwritten!r})" if overwritten else None),
         journal_dir=journal_dir,
     )
-    reply = session.cookjohn.call("write_metadata", {"itemKey": item_key, "fields": fields})
+    try:
+        reply = session.cookjohn.call("write_metadata", {"itemKey": item_key, "fields": fields})
+    except Exception as exc:
+        session.journal.mark_aborted(manifest, reason=str(exc))
+        raise
+    try:
+        verification = _verify_fields(session.store, item_key, fields, states[item_key].item_type)
+    except WriteBlocked as exc:
+        if exc.code == Reason.VERIFICATION_FAILED and len(exc.detail.get("disagreed", [])) == len(
+            fields
+        ):
+            session.journal.mark_aborted(manifest, reason=exc.reason)
+        raise
     result = ok(
         "update_metadata",
         transport="cookjohn",
@@ -534,57 +482,47 @@ def update_metadata(
         undo_call=f"update_metadata({item_key!r}, {overwritten!r})" if overwritten else None,
         versions=info,
     )
-    result["verification"] = _verify_fields(
-        session.store, item_key, fields, states[item_key].item_type
-    )
+    result["verification"] = verification
     return result
+
+
+def _is_zotero_normalized_date(written: str, stored: str) -> bool:
+    """True when `stored` is Zotero's multipart date form (`YYYY-MM-DD <written>`)."""
+    match = _ZOTERO_DATE_PREFIX_RE.fullmatch(stored)
+    if not match:
+        return False
+    return match.group(1).strip() == written.strip()
 
 
 def _verify_fields(
     store: Catalogue, item_key: str, written: dict[str, str], item_type: str = ""
 ) -> dict:
-    """Re-read the fields and classify each one, tolerating Zotero's two rewrites.
-
-    Strict equality here produces FALSE alarms, for two observed reasons (the live writes
-    that showed them: docs/history/write-verification.md).
-
-    THE VALUE CHANGES. Zotero parses the date field into its own multipart form, so a
-    bare year `Y` is stored as `"Y-00-00 Y"`. A stored value that CONTAINS what was
-    written counts as `normalized`, and the stored form is reported so the caller can see
-    what Zotero made of their input.
-
-    THE FIELD NAME CHANGES. Zotero maps a BASE field name onto the field the item type
-    actually carries, and cookjohn writes through that mapping: `publicationTitle` on a
-    `conferencePaper` is stored as `proceedingsTitle`, on a `bookSection` as
-    `bookTitle`. `write_metadata` answers ok, the value is in the library, and a
-    read-back of the name that was WRITTEN finds nothing. A field found under its
-    mapped name is reported as `mapped_to_type_field`, which is deliberately NOT folded
-    into `normalized_by_zotero`: the value is intact and it is the NAME that moved, and
-    a caller re-reading the field later needs to be told which name to ask for.
-
-    `item_type=""` skips the mapping lookup and compares names literally.
-    """
-    now = store.item_fields(item_key)
+    """Re-read fields and classify each one, handling base-field maps and date normalization."""
+    now, read_mode = store.item_fields_with_mode(item_key)
     aliases = store.base_field_map(item_type) if item_type else {}
     normalized: dict[str, str] = {}
     mapped: dict[str, str] = {}
     missing: list[str] = []
     for key, value in written.items():
         stored = now.get(key)
+        resolved_name = key
         if stored is None and key in aliases:
-            # Only when the written name resolved to nothing: a type that carries BOTH
-            # names should be judged on the one that was actually asked for.
             stored = now.get(aliases[key])
             if stored is not None:
                 mapped[key] = aliases[key]
+                resolved_name = aliases[key]
         if stored == value:
             continue
-        if stored and value and value in stored:
+        if (
+            stored is not None
+            and resolved_name == "date"
+            and _is_zotero_normalized_date(value, stored)
+        ):
             normalized[key] = stored
         else:
             mapped.pop(key, None)
             missing.append(key)
-    verdict: dict = {"verified": True if not missing else "unverified"}
+    verdict: dict = {}
     if normalized:
         verdict["normalized_by_zotero"] = normalized
     if mapped:
@@ -595,7 +533,15 @@ def _verify_fields(
             "no trace of the written value came back; the post-write read may be an "
             "immutable snapshot lagging the commit, so check the item in Zotero"
         )
-    return verdict
+    return finalize_verification(
+        read_mode,
+        exists=True,
+        matched=not missing,
+        verdict=verdict,
+        failure_message=(
+            f"metadata update on {item_key} did not verify on live read-back: {sorted(missing)}"
+        ),
+    )
 
 
 def _creator_key(creator: dict) -> tuple:
@@ -604,13 +550,13 @@ def _creator_key(creator: dict) -> tuple:
     Absent and empty are the SAME thing here. A caller writing
     `{"creatorType": "author", "lastName": "Welling"}` gets back
     `{"creatorType": "author", "firstName": "", "lastName": "Welling"}` -- Zotero fills
-    the missing half -- and a naive dict `==` calls that a failed write.
+    the missing half -- and omitting `creatorType` defaults to `"author"`.
 
     An organisation is single-field (`name`, fieldMode=1) and a person is two-field, so
     both slots are carried rather than one being coerced into the other.
     """
     return (
-        (creator.get("creatorType") or "").strip(),
+        (creator.get("creatorType") or "author").strip(),
         (creator.get("firstName") or "").strip(),
         (creator.get("lastName") or "").strip(),
         (creator.get("name") or "").strip(),
@@ -618,23 +564,19 @@ def _creator_key(creator: dict) -> tuple:
 
 
 def _verify_creators(store: Catalogue, item_key: str, written) -> dict:
-    """Re-read the creators and compare IN ORDER.
-
-    Order is meaning, not presentation: the first author drives the duplicate-detection
-    tier in `infrastructure/sqlite/duplicates.py`, so a set comparison would pass a write
-    that silently reordered them and broke dedupe.
-
-    Tolerance follows `_verify_fields`: reporting a good write as broken sends the caller
-    to check Zotero by hand for nothing. Here the tolerance is empty-vs-absent (see
-    `_creator_key`); anything beyond that is reported rather than forgiven.
-    """
-    after = store.item_creators(item_key)
+    """Re-read the creators and compare IN ORDER."""
+    after, read_mode = store.item_creators_with_mode(item_key)
     expected = [_creator_key(c) for c in written]
     actual = [_creator_key(c) for c in after]
     if expected == actual:
-        return {"verified": True, "creators_after": list(after)}
+        return finalize_verification(
+            read_mode,
+            exists=True,
+            matched=True,
+            verdict={"creators_after": list(after)},
+            failure_message="",
+        )
     verdict: dict = {
-        "verified": "unverified",
         "creators_after": list(after),
         "expected": [dict(c) for c in written],
     }
@@ -648,7 +590,13 @@ def _verify_creators(store: Catalogue, item_key: str, written) -> dict:
             "the creators read back do not match what was written; the post-write read "
             "may be an immutable snapshot lagging the commit, so check the item in Zotero"
         )
-    return verdict
+    return finalize_verification(
+        read_mode,
+        exists=True,
+        matched=False,
+        verdict=verdict,
+        failure_message=f"creators on {item_key} did not match after live read-back",
+    )
 
 
 def replace_creators(
@@ -659,21 +607,11 @@ def replace_creators(
     journal_dir: str | None = None,
     session: WriteSession,
 ) -> dict:
-    """REPLACE every creator on an item. Refuses without force=True.
-
-    Named for what it does, and gated, because cookjohn's `creators` argument does
-    not merge: passing one author to add a co-author deletes the existing list. This
-    is the same shape as the write that cost book 256 its `zotero` identifier in
-    Calibre -- a set operation wearing an add operation's clothes.
-
-    There is no `add_creator` here. Adding one means reading the list, appending, and
-    replacing, which the caller can now do explicitly with `item_creators` -- and
-    doing it for them would hide that the write is still a full replacement.
-    """
+    """REPLACE every creator on an item. Refuses without force=True."""
     check_keys([item_key])
     info = session.require("cookjohn")
     states = require_items(session.store, [item_key])
-    _require_regular_item(states, item_key)
+    require_regular_item(states, item_key)
 
     was = session.store.item_creators(item_key)
     if not force:
@@ -694,9 +632,19 @@ def replace_creators(
         inverse=f"replace_creators({item_key!r}, {list(was)!r}, force=True)",
         journal_dir=journal_dir,
     )
-    reply = session.cookjohn.call(
-        "write_metadata", {"itemKey": item_key, "creators": list(creators)}
-    )
+    try:
+        reply = session.cookjohn.call(
+            "write_metadata", {"itemKey": item_key, "creators": list(creators)}
+        )
+    except Exception as exc:
+        session.journal.mark_aborted(manifest, reason=str(exc))
+        raise
+    try:
+        verification = _verify_creators(session.store, item_key, creators)
+    except WriteBlocked as exc:
+        if exc.code == Reason.VERIFICATION_FAILED:
+            session.journal.mark_aborted(manifest, reason=exc.reason)
+        raise
     return ok(
         "replace_creators",
         transport="cookjohn",
@@ -704,7 +652,7 @@ def replace_creators(
         creators_before=list(was),
         creators_written=list(creators),
         cookjohn=reply,
-        verification=_verify_creators(session.store, item_key, creators),
+        verification=verification,
         undo_manifest=manifest,
         undo_call=f"replace_creators({item_key!r}, {list(was)!r}, force=True)",
         versions=info,
@@ -764,21 +712,10 @@ def set_tags(
     )
 
 
-def _verify_tags(action: str, was, now, requested) -> dict:
-    """Turn the before/after pair into a VERDICT.
-
-    A read-back without a conclusion (`tags_before`, `tags_after`, diff it yourself) is not
-    a verification; every verb here says whether it worked.
-
-    Expectation depends on the action, which is why this cannot be one generic set
-    comparison: add is a union, remove is a difference, set is a replacement.
-
-    Tolerates EXTRA tags after an add or a remove, and reports them. Zotero plugins
-    write tags of their own -- `/unread` appears on every item created through this
-    package, added by a reading-list plugin -- so demanding an exact set would report
-    every successful add as broken. A `set` is different: it is a replacement and extras
-    there mean the replacement did not take.
-    """
+def _verify_tags(
+    action: str, was, now, requested, *, read_mode: ReadMode = ReadMode.SNAPSHOT
+) -> dict:
+    """Turn the before/after tag state into a verification verdict."""
     was_s, now_s, want = set(was), set(now), set(requested)
     if action == "add":
         missing = sorted(want - now_s)
@@ -790,26 +727,39 @@ def _verify_tags(action: str, was, now, requested) -> dict:
         missing = sorted(want - now_s)
         expected = want
 
-    verdict: dict = {"verified": True}
     if missing:
-        verdict["verified"] = "unverified"
-        verdict["disagreed"] = missing
-        verdict["note"] = (
-            "the tags read back do not reflect the request; the post-write read may be "
-            "an immutable snapshot lagging the commit, so check the item in Zotero"
+        return finalize_verification(
+            read_mode,
+            exists=True,
+            matched=False,
+            verdict={
+                "disagreed": missing,
+                "note": (
+                    "the tags read back do not reflect the request; the post-write read may be "
+                    "an immutable snapshot lagging the commit, so check the item in Zotero"
+                ),
+            },
+            failure_message=f"{action}_tags disagreed on live read-back: {missing}",
         )
-        return verdict
 
     unexpected = sorted(now_s - expected)
+    if unexpected and action == "set":
+        return finalize_verification(
+            read_mode,
+            exists=True,
+            matched=False,
+            verdict={
+                "disagreed": unexpected,
+                "note": "set_tags REPLACES; these tags should not have survived",
+            },
+            failure_message=f"set_tags left unexpected tags on live read-back: {unexpected}",
+        )
+    verdict: dict = {}
     if unexpected:
-        if action == "set":
-            verdict["verified"] = "unverified"
-            verdict["disagreed"] = unexpected
-            verdict["note"] = "set_tags REPLACES; these tags should not have survived"
-        else:
-            # Not a failure: another plugin's doing. `/unread` is the common one here.
-            verdict["also_present"] = unexpected
-    return verdict
+        verdict["also_present"] = unexpected
+    return finalize_verification(
+        read_mode, exists=True, matched=True, verdict=verdict, failure_message=""
+    )
 
 
 def _tag_op(
@@ -865,17 +815,29 @@ def _tag_op(
             inverse=f"set_tags({item_key!r}, {list(was)!r}, force=True)",
             journal_dir=journal_dir,
         )
-    reply = session.cookjohn.call(
-        "write_tag", {"action": action, "itemKey": item_key, "tags": list(tags)}
-    )
-    now = session.store.item_tags([item_key])[item_key]
+    try:
+        reply = session.cookjohn.call(
+            "write_tag", {"action": action, "itemKey": item_key, "tags": list(tags)}
+        )
+    except Exception as exc:
+        if manifest:
+            session.journal.mark_aborted(manifest, reason=str(exc))
+        raise
+    after_map, read_mode = session.store.item_tags_with_mode([item_key])
+    now = after_map[item_key]
+    try:
+        verification = _verify_tags(action, was, now, tags, read_mode=read_mode)
+    except WriteBlocked as exc:
+        if manifest and exc.code == Reason.VERIFICATION_FAILED:
+            session.journal.mark_aborted(manifest, reason=exc.reason)
+        raise
     return ok(
         f"{action}_tags",
         transport="cookjohn",
         item_key=item_key,
         tags_before=list(was),
         tags_after=list(now),
-        verification=_verify_tags(action, was, now, tags),
+        verification=verification,
         cookjohn=reply,
         undo_manifest=manifest,
         undo_call=f"set_tags({item_key!r}, {list(was)!r}, force=True)",
@@ -944,48 +906,52 @@ def _note_existing_checks(session, action, parent_item_key, note_key, journal_di
 
 
 def _verify_note(store: Catalogue, note_key: str | None, parent_item_key, action: str) -> dict:
-    """Confirm the note item exists, is a note, and hangs off the right parent.
-
-    PARTIAL, and it says so rather than implying more. The note BODY is not checked,
-    because no reader in `infrastructure/sqlite/` reads one -- note text lives in
-    `itemNotes.note` and the read layer has no accessor for it. So this catches "the note
-    was not created" and "it landed on the wrong parent", and cannot catch "the body is
-    not what I sent".
-
-    That gap lines up with the one `write_note`'s docstring documents: `write_note(action=
-    "update")` does not capture the previous body either, so an update is the one note
-    operation with neither a verification of its result nor an undo of its effect. Worth
-    knowing before trusting one.
-    """
+    """Confirm the note item exists, is a note, and hangs off the right parent."""
     if not note_key:
-        return {
-            "verified": "unverified",
-            "note": "cookjohn returned no note key, so there is nothing to read back",
-        }
+        return finalize_verification(
+            ReadMode.NONE,
+            exists=False,
+            matched=False,
+            verdict={"note": "cookjohn returned no note key, so there is nothing to read back"},
+            failure_message="",
+        )
     states = store.item_states([note_key])
     state = states.get(note_key)
     if state is None or not state.exists:
-        return {
-            "verified": "unverified",
-            "read_mode": states.read_mode,
-            "note": (
-                "the note does not read back. If read_mode is immutable=1 this may be a "
-                "snapshot lagging the commit rather than a failed write"
-            ),
-        }
-    verdict: dict = {
-        "verified": True,
-        "read_mode": states.read_mode,
-        "item_type": state.item_type,
-        "body_checked": False,
-    }
+        return finalize_verification(
+            states.read_mode,
+            exists=False,
+            matched=False,
+            verdict={
+                "note": (
+                    "the note does not read back. If read_mode is immutable=1 this may be a "
+                    "snapshot lagging the commit rather than a failed write"
+                ),
+            },
+            failure_message=f"note {note_key} did not read back in live database",
+        )
+    verdict: dict = {"item_type": state.item_type, "body_checked": False}
     if state.item_type != "note":
-        verdict["verified"] = "unverified"
         verdict["disagreed"] = f"expected a note, found {state.item_type!r}"
-    elif action == "create" and parent_item_key and state.parent_key != parent_item_key:
-        verdict["verified"] = "unverified"
+        return finalize_verification(
+            states.read_mode,
+            exists=True,
+            matched=False,
+            verdict=verdict,
+            failure_message=verdict["disagreed"],
+        )
+    if action == "create" and parent_item_key and state.parent_key != parent_item_key:
         verdict["disagreed"] = f"expected parent {parent_item_key!r}, found {state.parent_key!r}"
-    return verdict
+        return finalize_verification(
+            states.read_mode,
+            exists=True,
+            matched=False,
+            verdict=verdict,
+            failure_message=verdict["disagreed"],
+        )
+    return finalize_verification(
+        states.read_mode, exists=True, matched=True, verdict=verdict, failure_message=""
+    )
 
 
 def write_note(
@@ -998,14 +964,7 @@ def write_note(
     journal_dir: str | None = None,
     session: WriteSession,
 ) -> dict:
-    """Create, append to, or replace a note.
-
-    `action='update'` REPLACES the note's content, so it is journalled -- but the
-    journal records the note's key and title, NOT its previous body. That is a
-    deliberate limit rather than an oversight: note bodies are read out of
-    `itemNotes.note`, and copying a page of prose into /tmp on every edit turns a
-    write journal into a document store. Use `append` when the old text matters.
-    """
+    """Create, append to, or replace a note."""
     _note_preflight(action, content, parent_item_key, note_key)
     info = session.require("cookjohn")
     manifest = _note_existing_checks(session, action, parent_item_key, note_key, journal_dir)
@@ -1017,15 +976,26 @@ def write_note(
         arguments["noteKey"] = note_key
     if tags:
         arguments["tags"] = list(tags)
-    reply = session.cookjohn.call("write_note", arguments)
+    try:
+        reply = session.cookjohn.call("write_note", arguments)
+    except Exception as exc:
+        if manifest:
+            session.journal.mark_aborted(manifest, reason=str(exc))
+        raise
     key = note_key or session.cookjohn.find_key(reply)
+    try:
+        verification = _verify_note(session.store, key, parent_item_key, action)
+    except WriteBlocked as exc:
+        if manifest and exc.code == Reason.VERIFICATION_FAILED:
+            session.journal.mark_aborted(manifest, reason=exc.reason)
+        raise
     return ok(
         f"write_note:{action}",
         transport="cookjohn",
         note_key=key,
         parent_item_key=parent_item_key,
         cookjohn=reply,
-        verification=_verify_note(session.store, key, parent_item_key, action),
+        verification=verification,
         undo_manifest=manifest,
         undo_call=f"trash_items(['{key}'])" if action == "create" and key else None,
         versions=info,
@@ -1036,45 +1006,12 @@ def write_note(
 # annotations
 # --------------------------------------------------------------------------
 
-#: The annotation types Zotero's reader produces. `image` and `ink` are listed
-#: because the schema accepts them, but this verb only fills the fields a text
-#: annotation needs -- an image annotation also carries an attached bitmap that
-#: nothing here creates.
-ANNOTATION_TYPES = ("highlight", "underline", "note", "text", "image", "ink")
-
 #: Types whose whole point is the text they cover. A highlight with no
 #: `annotationText` reads back as an empty band in the GUI.
 _TEXT_BEARING = ("highlight", "underline")
 
 
-def _annotation_preflight(
-    parent_item_key: str,
-    annotation_type: str,
-    annotation_text: str | None,
-    annotation_color: str | None,
-    annotation_position: dict | None,
-) -> dict:
-    """Shape checks for an annotation write, before Zotero is touched.
-
-    Returns the `fields` dict to send. Deliberately NOT routed through `_create_preflight`: that
-    one mandates `title`, and `create_item` follows it with a title/DOI/ISBN duplicate check;
-    both are wrong here. An annotation has no title -- Zotero rejects the field outright on this
-    item type -- and two highlights of the same sentence in two colours are a normal thing to
-    want, not a duplicate to refuse.
-    """
-    if annotation_type not in ANNOTATION_TYPES:
-        raise WriteBlocked(
-            Reason.UNKNOWN_ITEM_TYPE,
-            f"annotation_type must be one of {ANNOTATION_TYPES} (got {annotation_type!r})",
-            {"annotation_type": annotation_type},
-        )
-    check_keys([parent_item_key])
-    if annotation_type in _TEXT_BEARING and not (annotation_text or "").strip():
-        raise WriteBlocked(
-            Reason.MISSING_REQUIRED_FIELD,
-            f"annotation_text is required for a {annotation_type} -- without it the "
-            f"annotation reads back as an empty band in the reader",
-        )
+def _validate_annotation_position(annotation_position: dict | None) -> None:
     if not isinstance(annotation_position, dict):
         raise WriteBlocked(
             Reason.MISSING_REQUIRED_FIELD,
@@ -1087,20 +1024,54 @@ def _annotation_preflight(
             "annotation_position needs both pageIndex and rects",
             {"given_keys": sorted(annotation_position)},
         )
+    page_index = annotation_position["pageIndex"]
+    if isinstance(page_index, bool) or not isinstance(page_index, int) or page_index < 0:
+        raise WriteBlocked(
+            Reason.MISSING_REQUIRED_FIELD,
+            f"annotation_position['pageIndex'] must be a non-negative integer (got {page_index!r})",
+            {"pageIndex": page_index},
+        )
     rects = annotation_position["rects"]
     if not isinstance(rects, list) or not rects:
         raise WriteBlocked(
             Reason.MISSING_REQUIRED_FIELD,
             "annotation_position['rects'] must be a non-empty list of [x0,y0,x1,y1]",
         )
-    for r in rects:
-        if not (isinstance(r, (list, tuple)) and len(r) == 4):
+    for rect in rects:
+        if not (isinstance(rect, (list, tuple)) and len(rect) == 4) or not all(
+            not isinstance(coord, bool) and isinstance(coord, (int, float)) and math.isfinite(coord)
+            for coord in rect
+        ):
             raise WriteBlocked(
                 Reason.MISSING_REQUIRED_FIELD,
-                f"each rect must be [x0,y0,x1,y1] (got {r!r})",
+                f"each rect must be 4 finite numbers [x0,y0,x1,y1] (got {rect!r})",
             )
+
+
+def _annotation_preflight(
+    parent_item_key: str,
+    annotation_type: str,
+    annotation_text: str | None,
+    annotation_color: str | None,
+    annotation_position: dict | None,
+) -> dict:
+    """Shape checks for an annotation write, before Zotero is touched."""
+    if annotation_type not in ANNOTATION_TYPE_NAMES:
+        raise WriteBlocked(
+            Reason.UNKNOWN_ITEM_TYPE,
+            f"annotation_type must be one of {ANNOTATION_TYPE_NAMES} (got {annotation_type!r})",
+            {"annotation_type": annotation_type},
+        )
+    check_keys([parent_item_key])
+    if annotation_type in _TEXT_BEARING and not (annotation_text or "").strip():
+        raise WriteBlocked(
+            Reason.MISSING_REQUIRED_FIELD,
+            f"annotation_text is required for a {annotation_type} -- without it the "
+            f"annotation reads back as an empty band in the reader",
+        )
+    _validate_annotation_position(annotation_position)
     colour = (annotation_color or "#ffd400").strip()
-    if not (colour.startswith("#") and len(colour) == 7):
+    if not _HEX_COLOR_RE.fullmatch(colour):
         raise WriteBlocked(
             Reason.MISSING_REQUIRED_FIELD,
             f"annotation_color must be a 7-character hex like '#ffd400' (got {colour!r})",
@@ -1113,55 +1084,51 @@ def _annotation_preflight(
 
 
 def _sort_index(position: dict) -> str:
-    """Zotero's reader orders annotations by this string, not by dateAdded.
-
-    Format observed on existing annotations in the library: three zero-padded fields
-    joined by pipes -- page, an offset, and the vertical position. Zotero recomputes it
-    when the reader edits an annotation, so a close-enough value orders correctly and is
-    then corrected in place; an ABSENT one sorts the annotation to the top of the sidebar
-    regardless of where it sits on the page.
-    """
-    page = int(position.get("pageIndex", 0))
+    """Zotero's reader orders annotations by this string, not by dateAdded."""
+    page = max(0, int(position.get("pageIndex", 0)))
     tops = [r[1] for r in position.get("rects") or [] if len(r) == 4]
-    top = int(min(tops)) if tops else 0
+    top = max(0, int(min(tops))) if tops else 0
     return f"{page:05d}|{0:06d}|{top:05d}"
 
 
 def _verify_annotation(store: Catalogue, key: str | None, parent_item_key: str) -> dict:
-    """Confirm the annotation exists and hangs off the attachment it was aimed at.
-
-    PARTIAL, on the same terms as `_verify_note`. The read layer has no accessor for
-    `annotationPosition`, so this catches "it was not created" and "it landed on the
-    wrong parent", and CANNOT catch "the rects are wrong" -- which is the failure mode
-    most likely to happen, because the rects come from a PDF text search outside this
-    package. Open the reader to check placement.
-    """
+    """Confirm the annotation exists and hangs off the attachment it was aimed at."""
     if not key:
-        return {
-            "verified": "unverified",
-            "note": "cookjohn returned no annotation key, so there is nothing to read back",
-        }
+        return finalize_verification(
+            ReadMode.NONE,
+            exists=False,
+            matched=False,
+            verdict={"note": "linker returned no annotation key, so there is nothing to read back"},
+            failure_message="",
+        )
     states = store.item_states([key])
     state = states.get(key)
     if state is None or not state.exists:
-        return {
-            "verified": "unverified",
-            "read_mode": states.read_mode,
-            "note": (
-                "the annotation does not read back. If read_mode is immutable=1 this may "
-                "be a snapshot lagging the commit rather than a failed write"
-            ),
-        }
-    verdict: dict = {
-        "verified": True,
-        "read_mode": states.read_mode,
-        "item_type": state.item_type,
-        "rects_checked": False,
-    }
+        return finalize_verification(
+            states.read_mode,
+            exists=False,
+            matched=False,
+            verdict={
+                "note": (
+                    "the annotation does not read back. If read_mode is immutable=1 this may "
+                    "be a snapshot lagging the commit rather than a failed write"
+                ),
+            },
+            failure_message=f"annotation {key} did not read back in live database",
+        )
+    verdict: dict = {"item_type": state.item_type, "rects_checked": False}
     if state.parent_key != parent_item_key:
-        verdict["verified"] = "unverified"
         verdict["disagreed"] = f"expected parent {parent_item_key!r}, found {state.parent_key!r}"
-    return verdict
+        return finalize_verification(
+            states.read_mode,
+            exists=True,
+            matched=False,
+            verdict=verdict,
+            failure_message=verdict["disagreed"],
+        )
+    return finalize_verification(
+        states.read_mode, exists=True, matched=True, verdict=verdict, failure_message=""
+    )
 
 
 def create_annotation(
@@ -1253,39 +1220,19 @@ def create_annotation(
 # --------------------------------------------------------------------------
 
 
-def _trash_verdict(disagreed: list[str]) -> dict:
-    """Post-write verdict for the trash flag, which Zotero does not normalise.
-
-    A boolean either flipped or it did not, so unlike `_verify_fields` there is no
-    third outcome here.
-
-    Zotero holds the database locked while it runs, so `mode=ro` fails and the
-    `immutable=1` fallback serves the row; that fallback is a point-in-time view. When such
-    a read DISAGREES the honest report is "unverified" rather than "failed" -- claiming a
-    write did not land on the authority of a snapshot that may simply be behind would be
-    the mistake this module exists to avoid.
-    """
-    if not disagreed:
-        return {"verified": True}
-    return {
-        "verified": "unverified",
-        "disagreed": sorted(disagreed),
-        "note": (
-            "the post-write read came from an immutable snapshot, which can lag a "
-            "just-committed write; check the item in Zotero rather than trusting this"
-        ),
-    }
-
-
 def _resolve_batch(store, keys: list[str], *, want_trashed: bool, force: bool):
     """Existence + no-op gates. Returns (states, keys_to_send)."""
     states = require_items(store, keys)
-    noop = [k for k in keys if states[k].trashed == want_trashed]
-    if noop and not force:
-        code = Reason.ALREADY_TRASHED if want_trashed else Reason.NOT_TRASHED
+    block_code, send_indices, noop_indices = partition_trash_batch(
+        want_trashed=want_trashed,
+        force=force,
+        trashed_flags=tuple(states[k].trashed for k in keys),
+    )
+    noop = [keys[i] for i in noop_indices]
+    if block_code in (Reason.ALREADY_TRASHED, Reason.NOT_TRASHED):
         verb = "already in the trash" if want_trashed else "not in the trash"
         raise WriteBlocked(
-            code,
+            block_code,
             f"{noop} {'is' if len(noop) == 1 else 'are'} {verb} — refusing a no-op write "
             "(pass force=True to skip them and proceed with the rest)",
             {
@@ -1295,14 +1242,13 @@ def _resolve_batch(store, keys: list[str], *, want_trashed: bool, force: bool):
                 "hint": "force=True",
             },
         )
-    to_send = [k for k in keys if k not in set(noop)]
-    if not to_send:
+    if block_code == Reason.NOTHING_TO_DO:
         raise WriteBlocked(
             Reason.NOTHING_TO_DO,
             "every key in the batch is already in the requested state — nothing to do",
             {"skipped": noop, "read_mode": states.read_mode},
         )
-    return states, to_send
+    return states, [keys[i] for i in send_indices]
 
 
 def _trash_op(
@@ -1316,13 +1262,7 @@ def _trash_op(
     journal_dir: str | None,
     session: WriteSession,
 ) -> dict:
-    """The shared body of trash_items and restore_items.
-
-    They differ in exactly three things -- the op name, the endpoint, and the state
-    they aim for -- so the gates are written once. Two copies
-    would be two places for the preconditions to drift, which is the defect that
-    motivated this package.
-    """
+    """The shared body of trash_items and restore_items."""
     info = session.require("linker")
     keys = check_keys(item_keys)
     states, to_send = _resolve_batch(session.store, keys, want_trashed=want_trashed, force=force)
@@ -1354,10 +1294,11 @@ def _trash_op(
         session.journal.copy_database(journal_dir, session.store.db_path) if copy_db else None
     )
 
-    reply = session.linker.post(endpoint, {"itemKeys": to_send})
-    # The plugin reports keys it could not resolve. The existence gate just confirmed
-    # all of them, so anything here means the database read and the running Zotero
-    # disagree -- a race. Either way the write was partial and saying so is the point.
+    try:
+        reply = session.linker.post(endpoint, {"itemKeys": to_send})
+    except Exception as exc:
+        session.journal.mark_aborted(manifest, reason=str(exc))
+        raise
     if reply.get("missing"):
         raise WriteBlocked(
             Reason.PARTIAL_APPLY,
@@ -1367,15 +1308,27 @@ def _trash_op(
         )
 
     after = session.store.item_states(to_send)
+    all_exist = all(after[k].exists for k in to_send)
     disagreed = [k for k in to_send if not after[k].exists or after[k].trashed != want_trashed]
-    if disagreed and not after.read_mode.is_snapshot:
-        raise WriteBlocked(
-            Reason.VERIFICATION_FAILED,
-            f"the plugin reported success but {disagreed} did not change state",
-            {"disagreed": disagreed, "read_mode": after.read_mode},
+    verdict_payload: dict = {}
+    if disagreed:
+        verdict_payload["disagreed"] = sorted(disagreed)
+        verdict_payload["note"] = (
+            "the post-write read came from an immutable snapshot, which can lag a "
+            "just-committed write; check the item in Zotero rather than trusting this"
         )
-    verification = _trash_verdict(disagreed)
-    verification["read_mode"] = after.read_mode
+    try:
+        verification = finalize_verification(
+            after.read_mode,
+            exists=all_exist,
+            matched=not disagreed,
+            verdict=verdict_payload,
+            failure_message=f"the plugin reported success but {disagreed} did not change state",
+        )
+    except WriteBlocked as exc:
+        if exc.code == Reason.VERIFICATION_FAILED and len(disagreed) == len(to_send):
+            session.journal.mark_aborted(manifest, reason=exc.reason)
+        raise
 
     result = ok(
         op,

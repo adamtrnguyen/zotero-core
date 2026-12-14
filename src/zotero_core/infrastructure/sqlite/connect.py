@@ -77,6 +77,7 @@ def open_readonly(
     path = Path(db_path)
     if not path.exists():
         raise ZoteroReadError(f"Zotero database not found: {path}")
+    conn: sqlite3.Connection | None = None
     try:
         conn = sqlite3.connect(sqlite_readonly_uri(path, immutable=False), uri=True, timeout=5.0)
         conn.execute(f"PRAGMA busy_timeout={int(PROBE_TIMEOUT_MS)}")
@@ -89,11 +90,16 @@ def open_readonly(
         conn.execute(f"PRAGMA busy_timeout={int(busy_timeout_ms)}")
         return conn, ReadMode.LIVE
     except sqlite3.Error:
+        if conn is not None:
+            conn.close()
+        snap: sqlite3.Connection | None = None
         try:
-            conn = sqlite3.connect(sqlite_readonly_uri(path, immutable=True), uri=True, timeout=5.0)
-            conn.execute("SELECT 1 FROM items LIMIT 1").fetchone()
-            return conn, ReadMode.SNAPSHOT
+            snap = sqlite3.connect(sqlite_readonly_uri(path, immutable=True), uri=True, timeout=5.0)
+            snap.execute("SELECT 1 FROM items LIMIT 1").fetchone()
+            return snap, ReadMode.SNAPSHOT
         except sqlite3.Error as exc:
+            if snap is not None:
+                snap.close()
             raise ZoteroReadError(f"Could not open Zotero database read-only: {exc}") from exc
 
 

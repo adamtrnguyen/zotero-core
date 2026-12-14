@@ -38,10 +38,13 @@ def test_a_move_leaves_the_items_only_in_the_target(zotero, session):
 
 def test_a_move_verifies_both_sides(zotero, session):
     """The two-call route verified nothing at all."""
+    from zotero_core.domain.read_mode import ReadMode
+
     src, dst = _setup(zotero)
     result = move_items_between_collections(src, dst, ["AAAA1111"], session=session)
     assert result["verification"] == {
         "verified": True,
+        "read_mode": ReadMode.LIVE,
         "still_in_source": [],
         "missing_from_target": [],
     }

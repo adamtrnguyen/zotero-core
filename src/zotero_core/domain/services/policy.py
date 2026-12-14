@@ -47,7 +47,7 @@ def normalize_title(title: str) -> str:
 
 def surname_of(creator: dict[str, str]) -> str:
     """The surname a match should key on, normalised."""
-    raw = creator.get("lastName") or creator.get("name") or ""
+    raw = creator.get("lastName") or creator.get("name") or creator.get("firstName") or ""
     # An organisation in single-field mode has no surname as such; key on the whole
     # name, which is what a human comparing two records would do.
     return normalize_title(raw.split(",")[0])

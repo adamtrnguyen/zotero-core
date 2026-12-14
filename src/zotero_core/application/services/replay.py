@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import ast
 import glob
+import inspect
 import json
 import os
 import re
@@ -56,6 +57,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from zotero_core.application.results import ok
+from zotero_core.application.services.session import WriteSession
 from zotero_core.domain.errors import Reason, WriteBlocked
 from zotero_core.domain.ports.journal import Journal
 
@@ -185,8 +187,11 @@ def _undo_links(directory: str) -> tuple[dict[str, str], set[str]]:
     return undone, replayed
 
 
+_ABORTED_STATUSES = frozenset({"aborted", "rolled_back", "failed"})
+
+
 def list_entries(
-    journal_dir: str | None = None, *, limit: int = 25, journal: Journal
+    journal_dir: str | None = None, *, limit: int | None = 25, journal: Journal
 ) -> list[Entry]:
     """Journal manifests, NEWEST FIRST, each with whether it can be replayed.
 
@@ -197,9 +202,10 @@ def list_entries(
     undone, replayed = _undo_links(directory)
     entries: list[Entry] = []
     paths = sorted(glob.glob(os.path.join(directory, "*.json")), key=_sort_key, reverse=True)
-    for path in paths[:limit]:
+    window = paths if limit is None else paths[:limit]
+    for path in window:
         try:
-            with open(path) as handle:
+            with open(path, encoding="utf-8") as handle:
                 payload = json.load(handle)
         except (OSError, json.JSONDecodeError):
             # A truncated manifest is worth listing as unusable rather than hiding.
@@ -207,10 +213,16 @@ def list_entries(
                 Entry(path, "?", "", None, {}, False, "manifest is unreadable or truncated")
             )
             continue
+        status = payload.get("status")
         inverse = payload.get("inverse")
-        replayable, blocked = _classify(inverse)
-        if replayable and path in undone:
-            replayable, blocked = False, f"already undone (see {undone[path]})"
+        if status in _ABORTED_STATUSES:
+            detail = payload.get("aborted_reason") or ""
+            reason = f"write did not commit ({status}{': ' + detail if detail else ''})"
+            replayable, blocked = False, reason
+        else:
+            replayable, blocked = _classify(inverse)
+            if replayable and path in undone:
+                replayable, blocked = False, f"already undone (see {undone[path]})"
         entries.append(
             Entry(
                 path=path,
@@ -226,12 +238,19 @@ def list_entries(
     return entries
 
 
+def _matches_manifest(entry_path: str, requested: str) -> bool:
+    """Match an explicit manifest reference by exact path or exact filename only."""
+    if os.path.basename(entry_path) == requested:
+        return True
+    return os.path.abspath(entry_path) == os.path.abspath(requested)
+
+
 def undo(
     manifest_path: str | None = None,
     *,
     journal_dir: str | None = None,
     dry_run: bool = False,
-    session: Any,
+    session: WriteSession,
 ) -> dict:
     """Replay one manifest's inverse. Defaults to the most recent replayable entry.
 
@@ -244,9 +263,9 @@ def undo(
     longer replayable, and the replay's manifest (whose inverse is the original write) is
     skipped by a no-arg undo. Name a replay's manifest explicitly to redo.
     """
-    entries = list_entries(journal_dir, limit=200, journal=session.journal)
+    entries = list_entries(journal_dir, limit=None, journal=session.journal)
     if manifest_path:
-        matches = [e for e in entries if e.path == manifest_path or e.path.endswith(manifest_path)]
+        matches = [e for e in entries if _matches_manifest(e.path, manifest_path)]
         if not matches:
             raise WriteBlocked(
                 Reason.MISSING_REQUIRED_FIELD,
@@ -291,9 +310,12 @@ def undo(
             would_call=plan,
         )
 
-    # The replayed verb runs on the caller's session, exactly the collaborators the undo was
-    # given: a replay that built its own session could be replaying against another database.
-    result = verb(*args, **kwargs, session=session)
+    # The replayed verb runs on the caller's session and writes any new manifest into
+    # the same journal directory so the undo link and replay manifest stay together.
+    call_kwargs = dict(kwargs)
+    if journal_dir is not None and "journal_dir" in inspect.signature(verb).parameters:
+        call_kwargs["journal_dir"] = journal_dir
+    result = verb(*args, **call_kwargs, session=session)
     record = session.journal.write_manifest(
         UNDO_RECORD_OP,
         before={

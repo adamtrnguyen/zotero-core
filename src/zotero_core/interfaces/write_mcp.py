@@ -76,20 +76,19 @@ from zotero_core.application.services.collections import (
     remove_items_from_collection,
     update_collection,
 )
+from zotero_core.application.services.gates import check_keys, require_items
 from zotero_core.application.services.papers import resolve_paper, save_paper
 from zotero_core.application.services.replay import list_entries as _list_entries
 from zotero_core.application.services.replay import undo as _undo
 from zotero_core.application.services.session import WriteSession
 from zotero_core.application.services.verbs import (
     add_tags,
-    check_keys,
     create_annotation,
     create_item,
     import_attachment,
     link_attachment,
     remove_tags,
     replace_creators,
-    require_items,
     restore_items,
     set_tags,
     trash_items,

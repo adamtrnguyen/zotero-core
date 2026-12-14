@@ -1,11 +1,16 @@
 from __future__ import annotations
 
+import contextlib
 import sqlite3
 from pathlib import Path
 
 from zotero_core.domain.annotation_type import label_for
 from zotero_core.domain.entities.models import Annotation, ZoteroSource
-from zotero_core.infrastructure.sqlite.connect import DEFAULT_BUSY_TIMEOUT_MS, open_readonly
+from zotero_core.infrastructure.sqlite.connect import (
+    DEFAULT_BUSY_TIMEOUT_MS,
+    USER_LIBRARY_ID,
+    open_readonly,
+)
 
 DEFAULT_ZOTERO_DB = Path.home() / "Zotero" / "zotero.sqlite"
 
@@ -15,9 +20,11 @@ class ZoteroAnnotationStore:
         self,
         db_path: str | Path | None = None,
         *,
+        library_id: int = USER_LIBRARY_ID,
         busy_timeout_ms: int = DEFAULT_BUSY_TIMEOUT_MS,
     ):
         self.db_path = Path(db_path or DEFAULT_ZOTERO_DB).expanduser()
+        self.library_id = library_id
         self.busy_timeout_ms = busy_timeout_ms
         # Set on every _connect. "" until the first read.
         self.last_read_mode: str = ""
@@ -32,7 +39,7 @@ class ZoteroAnnotationStore:
     ) -> list[Annotation]:
         if not attachment_key:
             return []
-        with self._connect() as conn:
+        with contextlib.closing(self._connect()) as conn:
             rows = conn.execute(
                 """
                 SELECT
@@ -51,9 +58,12 @@ class ZoteroAnnotationStore:
                 LEFT JOIN itemAttachments att ON att.itemID = pdf.itemID
                 LEFT JOIN items parent ON parent.itemID = att.parentItemID
                 WHERE pdf.key = ?
+                  AND ann.libraryID = ?
+                  AND ann.itemID NOT IN (SELECT itemID FROM deletedItems)
+                  AND pdf.itemID NOT IN (SELECT itemID FROM deletedItems)
                 ORDER BY ia.sortIndex
                 """,
-                (attachment_key,),
+                (attachment_key, self.library_id),
             ).fetchall()
 
         annotations = [self._row_to_annotation(row) for row in rows]
@@ -80,7 +90,7 @@ class ZoteroAnnotationStore:
         `omni-rag`, which is a different question.
         """
         having_clause = "" if include_all else "HAVING ann_count > 0"
-        with self._connect() as conn:
+        with contextlib.closing(self._connect()) as conn:
             rows = conn.execute(
                 f"""
                 WITH annotated AS (
@@ -92,7 +102,13 @@ class ZoteroAnnotationStore:
                         COUNT(ia.itemID) AS ann_count
                     FROM itemAttachments att
                     JOIN items a ON a.itemID = att.itemID
-                    LEFT JOIN itemAnnotations ia ON ia.parentItemID = att.itemID
+                    LEFT JOIN itemAnnotations ia
+                           ON ia.parentItemID = att.itemID
+                          AND ia.itemID NOT IN (SELECT itemID FROM deletedItems)
+                    WHERE a.libraryID = ?
+                      AND a.itemID NOT IN (SELECT itemID FROM deletedItems)
+                      AND (att.parentItemID IS NULL
+                           OR att.parentItemID NOT IN (SELECT itemID FROM deletedItems))
                     GROUP BY att.itemID
                     {having_clause}
                 ),
@@ -124,7 +140,8 @@ class ZoteroAnnotationStore:
                 LEFT JOIN titles ta ON ta.itemID = an.att_id
                 LEFT JOIN authors au ON au.itemID = an.parent_id
                 ORDER BY COALESCE(t.title, ta.title) COLLATE NOCASE
-                """
+                """,
+                (self.library_id,),
             ).fetchall()
         return [
             ZoteroSource(
@@ -141,20 +158,26 @@ class ZoteroAnnotationStore:
     def get_pdf_attachment_key(self, parent_key: str) -> str | None:
         if not parent_key:
             return None
-        with self._connect() as conn:
+        with contextlib.closing(self._connect()) as conn:
             row = conn.execute(
                 """
                 SELECT child.key
                 FROM items parent
                 JOIN itemAttachments ia ON ia.parentItemID = parent.itemID
                 JOIN items child ON child.itemID = ia.itemID
-                LEFT JOIN itemAnnotations ann ON ann.parentItemID = child.itemID
-                WHERE parent.key = ? AND ia.contentType = 'application/pdf'
+                LEFT JOIN itemAnnotations ann
+                       ON ann.parentItemID = child.itemID
+                      AND ann.itemID NOT IN (SELECT itemID FROM deletedItems)
+                WHERE parent.key = ?
+                  AND parent.libraryID = ?
+                  AND ia.contentType = 'application/pdf'
+                  AND parent.itemID NOT IN (SELECT itemID FROM deletedItems)
+                  AND child.itemID NOT IN (SELECT itemID FROM deletedItems)
                 GROUP BY child.itemID
                 ORDER BY COUNT(ann.itemID) DESC, child.itemID
                 LIMIT 1
                 """,
-                (parent_key,),
+                (parent_key, self.library_id),
             ).fetchone()
         return row[0] if row else None
 

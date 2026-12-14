@@ -22,38 +22,17 @@ member key, which together are enough to rebuild it by hand.
 from __future__ import annotations
 
 from zotero_core.application.results import ok
+from zotero_core.application.services.gates import (
+    check_collection_key,
+    check_keys,
+    finalize_verification,
+    find_collection,
+    require_items,
+)
 from zotero_core.application.services.session import WriteSession
 from zotero_core.domain.errors import Reason, WriteBlocked
+from zotero_core.domain.read_mode import ReadMode
 from zotero_core.domain.services.identity import is_key
-
-
-def _check_collection_key(collection_key: str) -> str:
-    if not isinstance(collection_key, str) or not is_key(collection_key):
-        raise WriteBlocked(
-            Reason.MALFORMED_ITEM_KEY,
-            f"{collection_key!r} is not a collection key (8 uppercase alphanumerics)",
-            {"collection_key": collection_key},
-        )
-    return collection_key
-
-
-def _find_collection(cookjohn, collection_key: str) -> dict:
-    """Resolve a collection through cookjohn, refusing if it does not exist.
-
-    Collections are resolved through the PLUGIN rather than through SQL, unlike items.
-    That asymmetry is deliberate: the item path needs a bulk existence check over
-    dozens of keys, where a query beats dozens of round trips, while a collection
-    operation touches exactly one and the plugin's answer carries the name and parent
-    that the manifest needs anyway.
-    """
-    reply = cookjohn.call("get_collection_details", {"collectionKey": collection_key})
-    if not isinstance(reply, dict) or not reply:
-        raise WriteBlocked(
-            Reason.UNKNOWN_COLLECTION_KEY,
-            f"no collection with key {collection_key}",
-            {"collection_key": collection_key, "reply": reply},
-        )
-    return reply
 
 
 def _member_keys(cookjohn, collection_key: str) -> list[str]:
@@ -107,8 +86,10 @@ def create_collection(
     if not (name or "").strip():
         raise WriteBlocked(Reason.MISSING_REQUIRED_FIELD, "collection name is required")
     if parent_collection:
-        _check_collection_key(parent_collection)
+        check_collection_key(parent_collection)
     info = session.require("cookjohn")
+    if parent_collection:
+        find_collection(session.cookjohn, parent_collection)
 
     existing = session.cookjohn.call("search_collections", {"q": name, "limit": 50})
     clashes = _same_name_siblings(existing, name, parent_collection)
@@ -146,7 +127,13 @@ def create_collection(
     )
 
 
-def _same_name_siblings(reply, name: str, parent_collection: str | None) -> list[dict]:
+def _same_name_siblings(
+    reply,
+    name: str,
+    parent_collection: str | None,
+    *,
+    exclude_key: str | None = None,
+) -> list[dict]:
     """Collections matching `name` exactly, at the same nesting level.
 
     Case-insensitive, because "Calibre" and "calibre" are the same folder to a human
@@ -157,11 +144,16 @@ def _same_name_siblings(reply, name: str, parent_collection: str | None) -> list
 
     def walk(node):
         if isinstance(node, dict):
+            node_key = node.get("key")
             node_name = node.get("name") or node.get("collectionName")
-            if isinstance(node_name, str) and node_name.strip().casefold() == wanted:
+            if (
+                node_key != exclude_key
+                and isinstance(node_name, str)
+                and node_name.strip().casefold() == wanted
+            ):
                 parent = node.get("parentCollection") or node.get("parentKey") or None
                 if (parent or None) == (parent_collection or None):
-                    found.append({"key": node.get("key"), "name": node_name})
+                    found.append({"key": node_key, "name": node_name})
             for value in node.values():
                 walk(value)
         elif isinstance(node, list):
@@ -170,6 +162,59 @@ def _same_name_siblings(reply, name: str, parent_collection: str | None) -> list
 
     walk(reply)
     return found
+
+
+def _check_reparent_cycle(collections, collection_key: str, new_parent: str) -> None:
+    """Refuse re-parenting a collection under itself or any of its descendants."""
+    if new_parent == collection_key:
+        raise WriteBlocked(
+            Reason.COLLECTION_CYCLE,
+            f"cannot set {collection_key} as its own parent collection",
+            {"collection_key": collection_key, "parent_collection": new_parent},
+        )
+    tree = collections.tree()
+    parent_by_key = {node.key: node.parent_key for node in tree.flat()}
+    cursor: str | None = new_parent
+    seen: set[str] = set()
+    while cursor and cursor not in seen:
+        if cursor == collection_key:
+            raise WriteBlocked(
+                Reason.COLLECTION_CYCLE,
+                f"re-parenting {collection_key} under {new_parent} would create a cycle",
+                {"collection_key": collection_key, "parent_collection": new_parent},
+            )
+        seen.add(cursor)
+        cursor = parent_by_key.get(cursor)
+
+
+def _check_update_collection_gates(
+    session: WriteSession,
+    collection_key: str,
+    *,
+    name: str | None,
+    parent_collection: str | None,
+) -> tuple[str | None, str | None]:
+    """Validate rename/re-parent preconditions and return `(old_name, old_parent)`."""
+    before = find_collection(session.cookjohn, collection_key)
+    old_name = before.get("name") or before.get("collectionName")
+    old_parent = before.get("parentCollection") or before.get("parentKey") or None
+    if parent_collection:
+        find_collection(session.cookjohn, parent_collection)
+        _check_reparent_cycle(session.collections, collection_key, parent_collection)
+    target_name = name if name is not None else (old_name or "")
+    target_parent = (parent_collection or None) if parent_collection is not None else old_parent
+    if target_name:
+        existing = session.cookjohn.call("search_collections", {"q": target_name, "limit": 50})
+        clashes = _same_name_siblings(
+            existing, target_name, target_parent, exclude_key=collection_key
+        )
+        if clashes:
+            raise WriteBlocked(
+                Reason.DUPLICATE_ITEM,
+                f"a collection named {target_name!r} already exists at this level ({clashes})",
+                {"collection_key": collection_key, "name": target_name, "existing": clashes},
+            )
+    return old_name, old_parent
 
 
 def update_collection(
@@ -187,20 +232,26 @@ def update_collection(
     mean different things here, and collapsing them would make every rename also
     move the collection to the root.
     """
-    _check_collection_key(collection_key)
+    check_collection_key(collection_key)
     if name is None and parent_collection is None:
         raise WriteBlocked(
             Reason.NOTHING_TO_DO,
             "neither name nor parent_collection given — refusing a no-op update",
             {"collection_key": collection_key},
         )
+    if name is not None and not name.strip():
+        raise WriteBlocked(
+            Reason.MISSING_REQUIRED_FIELD,
+            "collection name cannot be blank",
+            {"collection_key": collection_key},
+        )
+    if parent_collection:
+        check_collection_key(parent_collection)
     info = session.require("cookjohn")
-    before = _find_collection(session.cookjohn, collection_key)
-    old_name = before.get("name") or before.get("collectionName")
-    old_parent = before.get("parentCollection") or before.get("parentKey") or None
+    old_name, old_parent = _check_update_collection_gates(
+        session, collection_key, name=name, parent_collection=parent_collection
+    )
 
-    # The inverse restores BOTH halves, whichever this call changes: a rename that also
-    # re-parents must come back under the old parent. `""` is cookjohn's top level.
     manifest = session.journal.write_manifest(
         "update_collection",
         before={
@@ -219,7 +270,19 @@ def update_collection(
         arguments["name"] = name
     if parent_collection is not None:
         arguments["parentCollection"] = parent_collection
-    reply = session.cookjohn.call("update_collection", arguments)
+    try:
+        reply = session.cookjohn.call("update_collection", arguments)
+    except Exception as exc:
+        session.journal.mark_aborted(manifest, reason=str(exc))
+        raise
+    try:
+        verification = _verify_collection(
+            session.collections, collection_key, name=name, parent_key=parent_collection
+        )
+    except WriteBlocked as exc:
+        if exc.code == Reason.VERIFICATION_FAILED:
+            session.journal.mark_aborted(manifest, reason=exc.reason)
+        raise
     return ok(
         "update_collection",
         transport="cookjohn",
@@ -228,105 +291,104 @@ def update_collection(
         name=name,
         parent_collection=parent_collection,
         cookjohn=reply,
-        verification=_verify_collection(
-            session.collections, collection_key, name=name, parent_key=parent_collection
-        ),
+        verification=verification,
         undo_manifest=manifest,
         versions=info,
     )
 
 
 def _verify_collection(collections, collection_key: str, *, name=None, parent_key=None) -> dict:
-    """Confirm a collection exists and, where given, carries the expected name/parent.
-
-    `name=None` means "do not check the name" rather than "expect no name" -- the same
-    distinction `results.ok` draws between an absent key and an explicit null, and for
-    the same reason: `update_collection` may rename, re-parent, or both, and checking a
-    field the caller never set would invent a failure.
-    """
+    """Confirm a collection exists and, where given, carries the expected name/parent."""
     tree = collections.tree()
     node = next((n for n in tree.flat() if n.key == collection_key), None)
     if node is None:
-        return {
-            "verified": "unverified",
-            "read_mode": tree.read_mode,
-            "note": (
-                "the collection does not read back. If read_mode is immutable=1 this may "
-                "be a snapshot lagging the commit rather than a failed write"
-            ),
-        }
+        return finalize_verification(
+            tree.read_mode,
+            exists=False,
+            matched=False,
+            verdict={
+                "note": (
+                    "the collection does not read back. If read_mode is immutable=1 this may "
+                    "be a snapshot lagging the commit rather than a failed write"
+                ),
+            },
+            failure_message=f"collection {collection_key} did not read back in live database",
+        )
     disagreed = {}
     if name is not None and node.name != name:
         disagreed["name"] = {"expected": name, "found": node.name}
     if parent_key is not None and node.parent_key != (parent_key or None):
         disagreed["parent_key"] = {"expected": parent_key, "found": node.parent_key}
     if disagreed:
-        return {"verified": "unverified", "read_mode": tree.read_mode, "disagreed": disagreed}
-    return {"verified": True, "read_mode": tree.read_mode, "path": node.path}
+        return finalize_verification(
+            tree.read_mode,
+            exists=True,
+            matched=False,
+            verdict={"disagreed": disagreed},
+            failure_message=f"collection {collection_key} disagreed on read-back: {disagreed}",
+        )
+    return finalize_verification(
+        tree.read_mode,
+        exists=True,
+        matched=True,
+        verdict={"path": node.path},
+        failure_message="",
+    )
 
 
-def _members_of(collections, collection_key: str) -> tuple[set[str], str]:
+def _members_of(collections, collection_key: str) -> tuple[set[str], ReadMode]:
     members = collections.items(collection_key, include_trashed=True)
     return {m.item_key for m in members.members}, members.read_mode
 
 
 def _verify_membership(collections, collection_key: str, keys, *, present: bool) -> dict:
-    """Confirm each key IS (or is NOT) in the collection after the write.
-
-    `present=True` for a filing, False for an unfiling -- one function because the
-    question is the same one asked in two directions, and splitting it would be two
-    places to keep in step.
-
-    This REPORTS rather than refuses. Filing an item that is already in a collection,
-    or unfiling one that was never in it, both succeed in Zotero and are no-ops; making
-    them errors would break calls that work today. The report lets a caller tell a no-op
-    from a real change -- `move_items_between_collections` refuses
-    the same situation, but only because a silent no-op there produces a WRONG RESULT
-    (the items end up filed in the target and never removed from the source) rather than
-    merely a pointless one.
-    """
+    """Confirm each key IS (or is NOT) in the collection after the write."""
     after, read_mode = _members_of(collections, collection_key)
     wanted = set(keys)
     wrong = sorted(wanted - after) if present else sorted(wanted & after)
     if not wrong:
-        return {"verified": True, "read_mode": read_mode}
-    return {
-        "verified": "unverified",
-        "read_mode": read_mode,
-        ("missing_from_collection" if present else "still_in_collection"): wrong,
-        "note": (
-            "the membership does not read back as expected. If read_mode is immutable=1 "
-            "this may be a snapshot lagging the commit rather than a failed write"
+        return finalize_verification(
+            read_mode, exists=True, matched=True, verdict={}, failure_message=""
+        )
+    field = "missing_from_collection" if present else "still_in_collection"
+    return finalize_verification(
+        read_mode,
+        exists=True,
+        matched=False,
+        verdict={
+            field: wrong,
+            "note": (
+                "the membership does not read back as expected. If read_mode is immutable=1 "
+                "this may be a snapshot lagging the commit rather than a failed write"
+            ),
+        },
+        failure_message=(
+            f"collection {collection_key} membership disagreed on live read-back: {wrong}"
         ),
-    }
+    )
 
 
 def _verify_gone(collections, collection_key: str) -> dict:
-    """Confirm a collection is ABSENT. The one verification that inverts.
-
-    Every other read-back asks "is the thing I wrote there?"; this asks "is the thing I
-    removed gone?", so a hit is the failure and a miss is the success.
-
-    A "still there" answer is NOT proof the delete failed. The read layer falls back to
-    an `immutable=1` snapshot when Zotero holds the write lock, and a snapshot taken
-    before the commit still shows the collection. Reported as `unverified` with the read
-    mode attached rather than as a failure -- claiming a successful delete failed sends
-    the caller to rebuild something that is already gone, which for a collection means
-    recreating it under a NEW key and re-filing every member.
-    """
+    """Confirm a collection is ABSENT. The one verification that inverts."""
     tree = collections.tree()
     still_there = any(node.key == collection_key for node in tree.flat())
     if not still_there:
-        return {"verified": True, "read_mode": tree.read_mode}
-    return {
-        "verified": "unverified",
-        "read_mode": tree.read_mode,
-        "note": (
-            "the collection still reads as present. If read_mode is immutable=1 this may "
-            "be a snapshot taken before the commit rather than a failed delete — check "
-            "Zotero before rebuilding, because a rebuild creates a NEW key"
-        ),
-    }
+        return finalize_verification(
+            tree.read_mode, exists=True, matched=True, verdict={}, failure_message=""
+        )
+    return finalize_verification(
+        tree.read_mode,
+        exists=True,
+        matched=False,
+        verdict={
+            "note": (
+                "the collection still reads as present. If read_mode is immutable=1 this may "
+                "be a snapshot taken before the commit rather than a failed delete — check "
+                "Zotero before rebuilding, because a rebuild creates a NEW key"
+            ),
+        },
+        failure_message=f"collection {collection_key} still exists in live database after delete",
+    )
 
 
 def delete_collection(
@@ -337,21 +399,10 @@ def delete_collection(
     journal_dir: str | None = None,
     session: WriteSession,
 ) -> dict:
-    """Delete a collection. Items stay in the library unless `delete_items=True`.
-
-    `delete_items=True` sends every member to the trash and REQUIRES force=True. One
-    boolean turning "delete this folder" into "trash everything in it" is precisely
-    the kind of option that should not be reachable by a default, and the membership
-    is journalled first so the cascade has an inverse.
-
-    Note the asymmetry with items, which is real and not hidden: a trashed item can
-    be restored, a deleted collection cannot. Zotero's trash holds items. So the
-    manifest records name, parent and every member key -- enough to rebuild the
-    collection by hand, which is the only undo there is.
-    """
-    _check_collection_key(collection_key)
+    """Delete a collection. Items stay in the library unless `delete_items=True`."""
+    check_collection_key(collection_key)
     info = session.require("cookjohn")
-    before = _find_collection(session.cookjohn, collection_key)
+    before = find_collection(session.cookjohn, collection_key)
     members = _member_keys(session.cookjohn, collection_key)
 
     if delete_items and not force:
@@ -377,8 +428,6 @@ def delete_collection(
             "members": members,
             "delete_items": delete_items,
         },
-        # A collection cannot be restored from the trash, so the inverse is a rebuild
-        # rather than an undo, and the manifest is the only record of what to rebuild.
         inverse=(
             f"create_collection({name!r}) then add_items_to_collection(<new key>, {members!r})"
         ),
@@ -387,7 +436,17 @@ def delete_collection(
     arguments: dict = {"collectionKey": collection_key}
     if delete_items:
         arguments["deleteItems"] = True
-    reply = session.cookjohn.call("delete_collection", arguments)
+    try:
+        reply = session.cookjohn.call("delete_collection", arguments)
+    except Exception as exc:
+        session.journal.mark_aborted(manifest, reason=str(exc))
+        raise
+    try:
+        verification = _verify_gone(session.collections, collection_key)
+    except WriteBlocked as exc:
+        if exc.code == Reason.VERIFICATION_FAILED:
+            session.journal.mark_aborted(manifest, reason=exc.reason)
+        raise
     return ok(
         "delete_collection",
         transport="cookjohn",
@@ -396,7 +455,7 @@ def delete_collection(
         members_at_deletion=members,
         items_trashed=bool(delete_items),
         cookjohn=reply,
-        verification=_verify_gone(session.collections, collection_key),
+        verification=verification,
         undo_manifest=manifest,
         versions=info,
     )
@@ -409,13 +468,11 @@ def add_items_to_collection(
     session: WriteSession,
 ) -> dict:
     """File items into a collection. No manifest — the inverse is a removal."""
-    from zotero_core.application.services.verbs import check_keys, require_items
-
-    _check_collection_key(collection_key)
+    check_collection_key(collection_key)
     keys = check_keys(item_keys)
     info = session.require("cookjohn")
     require_items(session.store, keys)
-    _find_collection(session.cookjohn, collection_key)
+    find_collection(session.cookjohn, collection_key)
     before_members, _ = _members_of(session.collections, collection_key)
     reply = session.cookjohn.call(
         "add_items_to_collection", {"collectionKey": collection_key, "itemKeys": keys}
@@ -425,8 +482,6 @@ def add_items_to_collection(
         transport="cookjohn",
         collection_key=collection_key,
         item_keys=keys,
-        # Informational, not a refusal: these were no-ops. Reported so a caller can tell
-        # "I filed 3 items" from "I filed 1 and re-filed 2".
         already_present=sorted(set(keys) & before_members),
         cookjohn=reply,
         verification=_verify_membership(session.collections, collection_key, keys, present=True),
@@ -442,43 +497,55 @@ def remove_items_from_collection(
     journal_dir: str | None = None,
     session: WriteSession,
 ) -> dict:
-    """Unfile items from a collection. The items stay in the library.
-
-    Journalled, because it removes something -- and because the distinction between
-    this and `trash_items` is exactly the one a caller in a hurry gets wrong. Nothing
-    here deletes an item.
-    """
-    from zotero_core.application.services.verbs import check_keys, require_items
-
-    _check_collection_key(collection_key)
+    """Unfile items from a collection. The items stay in the library."""
+    check_collection_key(collection_key)
     keys = check_keys(item_keys)
     info = session.require("cookjohn")
     require_items(session.store, keys)
-    _find_collection(session.cookjohn, collection_key)
+    find_collection(session.cookjohn, collection_key)
 
     before_members, _ = _members_of(session.collections, collection_key)
+    actually_present = [k for k in keys if k in before_members]
+    not_in_collection = sorted(set(keys) - before_members)
+    inverse_call = (
+        f"add_items_to_collection({collection_key!r}, {actually_present!r})"
+        if actually_present
+        else None
+    )
     manifest = session.journal.write_manifest(
         "remove_items_from_collection",
-        before={"collection_key": collection_key, "item_keys": keys},
-        inverse=f"add_items_to_collection({collection_key!r}, {keys!r})",
+        before={
+            "collection_key": collection_key,
+            "item_keys": keys,
+            "removed_keys": actually_present,
+            "not_in_collection": not_in_collection,
+        },
+        inverse=inverse_call,
         journal_dir=journal_dir,
     )
-    reply = session.cookjohn.call(
-        "remove_items_from_collection", {"collectionKey": collection_key, "itemKeys": keys}
-    )
+    try:
+        reply = session.cookjohn.call(
+            "remove_items_from_collection", {"collectionKey": collection_key, "itemKeys": keys}
+        )
+    except Exception as exc:
+        session.journal.mark_aborted(manifest, reason=str(exc))
+        raise
+    try:
+        verification = _verify_membership(session.collections, collection_key, keys, present=False)
+    except WriteBlocked as exc:
+        if exc.code == Reason.VERIFICATION_FAILED:
+            session.journal.mark_aborted(manifest, reason=exc.reason)
+        raise
     return ok(
         "remove_items_from_collection",
         transport="cookjohn",
         collection_key=collection_key,
         item_keys=keys,
-        # Informational: these were never in the collection, so removing them changed
-        # nothing. The undo manifest still names them, which is correct -- re-adding an
-        # item that was not there is itself a no-op.
-        not_in_collection=sorted(set(keys) - before_members),
+        not_in_collection=not_in_collection,
         cookjohn=reply,
-        verification=_verify_membership(session.collections, collection_key, keys, present=False),
+        verification=verification,
         undo_manifest=manifest,
-        undo_call=f"add_items_to_collection({collection_key!r}, {keys!r})",
+        undo_call=inverse_call,
         versions=info,
     )
 
@@ -492,33 +559,9 @@ def move_items_between_collections(
     journal_dir: str | None = None,
     session: WriteSession,
 ) -> dict:
-    """Move items from one collection to another. ONE verb, ONE manifest, WITH ROLLBACK.
-
-    WHY THIS EXISTS
-    ---------------
-    `add_items_to_collection` then `remove_items_from_collection` is two calls, only the
-    second journalled, and NO rollback: if the remove fails the items are left in BOTH
-    collections, silently, behind a success envelope from the add.
-
-    WHAT MAKES IT SAFE
-    ------------------
-    Order is deliberate: ADD first, then remove. The intermediate state is "in both",
-    which is recoverable and visible, rather than "in neither", which looks like the
-    items vanished. If the remove fails, the add is undone and the library is exactly as
-    it started -- reported as `rolled_back`, which is a DIFFERENT code from
-    `partial_apply` because the two need different responses: rolled-back means try
-    again, partial means go and look.
-
-    Membership is checked BEFORE moving. Moving an item that is not in the source
-    collection is a silent no-op through the two-call route -- the add succeeds, the
-    remove removes nothing, and the result claims success. Here it refuses, unless
-    `force`, in which case it files them into the target and says which were not in the
-    source.
-    """
-    from zotero_core.application.services.verbs import check_keys, require_items
-
-    _check_collection_key(from_collection_key)
-    _check_collection_key(to_collection_key)
+    """Move items from one collection to another. ONE verb, ONE manifest, WITH ROLLBACK."""
+    check_collection_key(from_collection_key)
+    check_collection_key(to_collection_key)
     if from_collection_key == to_collection_key:
         raise WriteBlocked(
             Reason.NOTHING_TO_DO,
@@ -528,8 +571,8 @@ def move_items_between_collections(
     keys = check_keys(item_keys)
     info = session.require("cookjohn")
     require_items(session.store, keys)
-    _find_collection(session.cookjohn, from_collection_key)
-    _find_collection(session.cookjohn, to_collection_key)
+    find_collection(session.cookjohn, from_collection_key)
+    find_collection(session.cookjohn, to_collection_key)
 
     before = {
         m.item_key
@@ -548,7 +591,6 @@ def move_items_between_collections(
         m.item_key
         for m in session.collections.items(to_collection_key, include_trashed=True).members
     }
-    # The rollback undoes the add, and the add changed nothing for these.
     new_to_target = [key for key in keys if key not in target_before]
 
     manifest = session.journal.write_manifest(
@@ -567,18 +609,19 @@ def move_items_between_collections(
         journal_dir=journal_dir,
     )
 
-    added = session.cookjohn.call(
-        "add_items_to_collection", {"collectionKey": to_collection_key, "itemKeys": keys}
-    )
+    try:
+        added = session.cookjohn.call(
+            "add_items_to_collection", {"collectionKey": to_collection_key, "itemKeys": keys}
+        )
+    except Exception as exc:
+        session.journal.mark_aborted(manifest, reason=str(exc))
+        raise
     try:
         removed = session.cookjohn.call(
             "remove_items_from_collection",
             {"collectionKey": from_collection_key, "itemKeys": keys},
         )
     except Exception as exc:
-        # Undo the add so the library is where it started: unfile only what the add
-        # filed. If the undo ALSO fails the caller must be told loudly -- that is the one
-        # path here that leaves a state nobody asked for.
         try:
             if new_to_target:
                 session.cookjohn.call(
@@ -596,6 +639,7 @@ def move_items_between_collections(
                     "undo_manifest": manifest,
                 },
             ) from exc
+        session.journal.mark_aborted(manifest, reason=str(exc), status="rolled_back")
         raise WriteBlocked(
             Reason.ROLLED_BACK,
             f"could not remove from the source collection: {exc} — the add was undone, "
@@ -603,18 +647,34 @@ def move_items_between_collections(
             {"error": str(exc), "undo_manifest": manifest},
         ) from exc
 
-    # Re-read BOTH sides. The two-call route verified nothing at all.
-    after_source = {
-        m.item_key
-        for m in session.collections.items(from_collection_key, include_trashed=True).members
-    }
-    after_target = {
-        m.item_key
-        for m in session.collections.items(to_collection_key, include_trashed=True).members
-    }
+    after_source, src_mode = _members_of(session.collections, from_collection_key)
+    after_target, dst_mode = _members_of(session.collections, to_collection_key)
+    combined_mode = (
+        ReadMode.SNAPSHOT if (src_mode.is_snapshot or dst_mode.is_snapshot) else src_mode
+    )
     still_in_source = sorted(set(keys) & after_source)
     missing_from_target = sorted(set(keys) - after_target)
-    verified = not still_in_source and not missing_from_target
+    matched = not still_in_source and not missing_from_target
+    verdict_payload: dict = {
+        "still_in_source": still_in_source,
+        "missing_from_target": missing_from_target,
+    }
+    if not matched:
+        verdict_payload["note"] = (
+            "the move does not read back on both collections; if read_mode is immutable=1 "
+            "this may be a snapshot lagging the commit"
+        )
+    verification = finalize_verification(
+        combined_mode,
+        exists=True,
+        matched=matched,
+        verdict=verdict_payload,
+        failure_message=(
+            f"move from {from_collection_key} to {to_collection_key} did not verify on live "
+            f"read-back (still_in_source={still_in_source}, "
+            f"missing_from_target={missing_from_target})"
+        ),
+    )
 
     return ok(
         "move_items_between_collections",
@@ -624,11 +684,7 @@ def move_items_between_collections(
         item_keys=keys,
         not_in_source=absent,
         cookjohn={"added": added, "removed": removed},
-        verification={
-            "verified": verified,
-            "still_in_source": still_in_source,
-            "missing_from_target": missing_from_target,
-        },
+        verification=verification,
         undo_manifest=manifest,
         undo_call=(
             f"move_items_between_collections({to_collection_key!r}, "

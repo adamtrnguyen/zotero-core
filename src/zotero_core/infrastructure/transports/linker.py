@@ -68,11 +68,13 @@ class LinkerClient:
         except urllib.error.HTTPError as exc:
             # The port answered but this path did not: Zotero is up without the
             # plugin. bootstrap.js is not loaded, so no write endpoint exists either.
+            status = exc.code
+            exc.close()
             raise WriteBlocked(
                 Reason.LINKER_NOT_INSTALLED,
-                f"Zotero is running but {self.base_url}/ping returned HTTP {exc.code} — "
+                f"Zotero is running but {self.base_url}/ping returned HTTP {status} — "
                 "the zotero-linker plugin is not installed or not started",
-                {"url": f"{self.base_url}/ping", "http_status": exc.code},
+                {"url": f"{self.base_url}/ping", "http_status": status},
             ) from exc
         except OSError as exc:
             # Connection refused / timeout: nothing is listening on :23119.
@@ -123,6 +125,8 @@ class LinkerClient:
                 body = exc.read().decode()
             except Exception:  # noqa: BLE001 - the status still has to be reported
                 pass
+            finally:
+                exc.close()
             detail = {"url": url, "http_status": exc.code, "body": body[:400]}
             try:
                 parsed = json.loads(body)

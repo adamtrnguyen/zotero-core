@@ -23,8 +23,9 @@ from pathlib import Path
 
 import pytest
 
+from zotero_core.application.services.gates import check_keys
 from zotero_core.application.services.liveness import require_zotero
-from zotero_core.application.services.verbs import check_keys, restore_items, trash_items
+from zotero_core.application.services.verbs import restore_items, trash_items
 from zotero_core.domain.errors import ALL_REASONS, Reason, WriteBlocked
 from zotero_core.domain.read_mode import ReadMode
 from zotero_core.infrastructure.sqlite.items import ZoteroItemStore

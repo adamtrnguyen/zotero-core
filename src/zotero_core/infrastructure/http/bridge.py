@@ -30,7 +30,10 @@ class ZoteroBridgeClient:
         try:
             with urllib.request.urlopen(ping_url, timeout=self.timeout) as response:
                 return json.load(response)
-        except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError) as exc:
+        except urllib.error.HTTPError as exc:
+            exc.close()
+            raise ZoteroBridgeError(f"Zotero bridge is not reachable at {ping_url}: {exc}") from exc
+        except (urllib.error.URLError, TimeoutError) as exc:
             raise ZoteroBridgeError(f"Zotero bridge is not reachable at {ping_url}: {exc}") from exc
 
     def get_window_state_raw(self) -> dict:
@@ -48,6 +51,8 @@ class ZoteroBridgeClient:
                     detail = body.get("error") or ""
             except Exception:  # noqa: BLE001 - a non-JSON body is still worth the status
                 pass
+            finally:
+                exc.close()
             raise ZoteroBridgeError(
                 f"Zotero bridge returned HTTP {exc.code}: {detail or exc.reason}"
             ) from exc

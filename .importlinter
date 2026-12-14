@@ -57,13 +57,22 @@ layers =
 # `transports` and `journal` (infrastructure) and `errors` (domain) are not on this spine:
 # contract 1 places them below everything here.
 [importlinter:contract:write-spine]
-name = application layers: replay above verbs above liveness above results
+name = application layers: replay above verbs above collections above gates above liveness above results
 type = layers
 layers =
     zotero_core.application.services.replay | zotero_core.application.services.papers
-    zotero_core.application.services.verbs : zotero_core.application.services.collections
+    zotero_core.application.services.verbs
+    zotero_core.application.services.collections
+    zotero_core.application.services.gates
     zotero_core.application.services.liveness
     zotero_core.application.results
+
+[importlinter:contract:acyclic-siblings]
+name = no circular dependencies between sibling modules
+type = acyclic_siblings
+ancestors =
+    zotero_core
+depth = 3
 
 # --------------------------------------------------------------------------
 # 3. no SQL in the write path

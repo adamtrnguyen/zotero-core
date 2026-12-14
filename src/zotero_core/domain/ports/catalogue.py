@@ -21,6 +21,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
+from zotero_core.domain.read_mode import ReadMode
+
 
 @runtime_checkable
 class Catalogue(Protocol):
@@ -36,9 +38,17 @@ class Catalogue(Protocol):
 
     def item_fields(self, key: str) -> dict[str, str]: ...
 
+    def item_fields_with_mode(self, key: str) -> tuple[dict[str, str], ReadMode]: ...
+
     def item_creators(self, key: str) -> tuple[dict[str, str], ...]: ...
 
+    def item_creators_with_mode(self, key: str) -> tuple[tuple[dict[str, str], ...], ReadMode]: ...
+
     def item_tags(self, keys: list[str] | tuple[str, ...]) -> dict[str, tuple[str, ...]]: ...
+
+    def item_tags_with_mode(
+        self, keys: list[str] | tuple[str, ...]
+    ) -> tuple[dict[str, tuple[str, ...]], ReadMode]: ...
 
     def base_field_map(self, item_type: str) -> dict[str, str]: ...
 

@@ -31,9 +31,10 @@ class HttpZoteroProbe:
         report the opposite of the truth.
         """
         try:
-            urllib.request.urlopen(self.url, timeout=self.timeout)
-            return True
-        except urllib.error.HTTPError:
+            with urllib.request.urlopen(self.url, timeout=self.timeout):
+                return True
+        except urllib.error.HTTPError as exc:
+            exc.close()
             return True
         except OSError:
             return False

@@ -33,6 +33,7 @@ from __future__ import annotations
 from zotero_core.domain.errors import Reason, WriteBlocked
 from zotero_core.domain.ports.write_transport import Cookjohn, Linker
 from zotero_core.domain.ports.zotero_probe import ZoteroProbe
+from zotero_core.domain.services.gates import attribute_liveness
 
 # Network I/O is not here: the "is Zotero running" probe lives in `infrastructure/probe.py`
 # behind the `ZoteroProbe` port.
@@ -65,16 +66,15 @@ def require_zotero(
             # A plugin did not answer. Which of the two failures it is depends on
             # whether the APPLICATION is up, so that is checked only now -- on the
             # failure path, where the extra request costs nothing anybody waits for.
-            if (
-                exc.code
-                in (
-                    Reason.ZOTERO_NOT_RUNNING,
-                    Reason.COOKJOHN_NOT_INSTALLED,
-                )
-                and not probe.is_running()
-            ):
+            needs_probe = exc.code in (
+                Reason.ZOTERO_NOT_RUNNING,
+                Reason.COOKJOHN_NOT_INSTALLED,
+            )
+            probe_up = True if not needs_probe else probe.is_running()
+            code, app_down = attribute_liveness(probe_up, exc.code)
+            if app_down:
                 raise WriteBlocked(
-                    Reason.ZOTERO_NOT_RUNNING,
+                    code,
                     "Zotero is not running — every write channel is code executing "
                     "inside the application, so there is no way in while it is closed",
                     {"needed": list(needs), "probe": probe.url},
