@@ -14,7 +14,6 @@ substring search does not offer. History: docs/history/mcp-surface.md.
 
 from __future__ import annotations
 
-import asyncio
 import os
 import sqlite3
 from typing import Any
@@ -25,7 +24,6 @@ from zotero_core.infrastructure.http.bridge import ZoteroBridgeError
 from zotero_core.infrastructure.sqlite.connect import ZoteroReadError
 from zotero_core.interfaces.arguments import parse_types
 from zotero_core.interfaces.factory import build_context
-from zotero_core.interfaces.mcp_runtime import run_stdio
 from zotero_core.interfaces.rendering import render_json
 from zotero_core.interfaces.tool_spec import ToolSpec as _ToolSpec
 from zotero_core.interfaces.tool_spec import dispatch as _dispatch
@@ -121,12 +119,15 @@ def resolve_zotero_pdf(
     return {"parent_key": parent_key, "attachment_key": attachment_key}
 
 
-def get_zotero_sources(include_citekeys: bool = True, *, ctx: ZoteroContext) -> Any:
-    # `include_citekeys` was never passed by the old dispatch, so MCP always paid the
-    # Better BibTeX round trip even when the caller did not want citekeys -- and BBT
-    # being down is indistinguishable from no result, because its client swallows every
-    # network error and returns None.
-    return ctx.get_sources_with_annotations(include_citekeys=include_citekeys)
+def get_zotero_sources(
+    include_citekeys: bool = True,
+    include_all: bool = False,
+    *,
+    ctx: ZoteroContext,
+) -> Any:
+    return ctx.get_sources_with_annotations(
+        include_citekeys=include_citekeys, include_all=include_all
+    )
 
 
 def get_zotero_item(item_key: str, *, ctx: ZoteroContext) -> dict:
@@ -395,7 +396,14 @@ TOOLS: tuple[_ToolSpec, ...] = (
             "EPUBs, and an attachment with no parent reports its own key as the source. "
             "Filter on `content_type` if you want just PDFs."
         ),
-        properties={"include_citekeys": _CITEKEYS_PROP},
+        properties={
+            "include_citekeys": _CITEKEYS_PROP,
+            "include_all": {
+                "type": "boolean",
+                "default": False,
+                "description": "Include attachments with zero annotations too.",
+            },
+        },
     ),
     _ToolSpec(
         name="get_zotero_item",
@@ -669,13 +677,6 @@ def call_read(name: str, arguments: dict[str, Any], *, ctx: ZoteroContext | None
     )
 
 
-def run() -> None:
-    try:
-        asyncio.run(main())
-    except KeyboardInterrupt:
-        pass
-
-
 def render_call(name: str, arguments: dict[str, Any]) -> str:
     """One tool call, rendered. The ONLY part of the server this adapter still owns.
 
@@ -687,7 +688,3 @@ def render_call(name: str, arguments: dict[str, Any]) -> str:
         return render_json(call_read(name, arguments))
     except Exception as exc:  # noqa: BLE001 - the envelope is the contract
         return render_json({"ok": False, "code": error_code(exc), "error": str(exc)})
-
-
-async def main() -> None:
-    await run_stdio(SERVER_NAME, TOOLS, render_call)

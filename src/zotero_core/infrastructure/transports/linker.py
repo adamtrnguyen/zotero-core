@@ -35,11 +35,13 @@ with a bare "HTTP Error 404: Not Found".
 
 from __future__ import annotations
 
+import contextlib
 import json
 import urllib.error
 import urllib.request
 
 from zotero_core.domain.errors import Reason, WriteBlocked
+from zotero_core.infrastructure.http.urls import validate_http_url
 
 DEFAULT_LINKER_URL = "http://127.0.0.1:23119/zotero-linker"
 
@@ -63,8 +65,15 @@ class LinkerClient:
         port, and the plugin is not installed in the running Zotero.
         """
         try:
-            with urllib.request.urlopen(f"{self.base_url}/ping", timeout=self.timeout) as resp:
+            ping_url = validate_http_url(f"{self.base_url}/ping")
+            with urllib.request.urlopen(ping_url, timeout=self.timeout) as resp:  # noqa: S310
                 raw = resp.read().decode()
+        except ValueError as exc:
+            raise WriteBlocked(
+                Reason.NOT_THE_LINKER,
+                f"invalid linker URL {self.base_url!r}: {exc}",
+                {"url": self.base_url},
+            ) from exc
         except urllib.error.HTTPError as exc:
             # The port answered but this path did not: Zotero is up without the
             # plugin. bootstrap.js is not loaded, so no write endpoint exists either.
@@ -110,30 +119,35 @@ class LinkerClient:
         the gate's job, not the transport's.
         """
         url = f"{self.base_url}/{path.lstrip('/')}"
-        request = urllib.request.Request(
-            url,
+        try:
+            safe_url = validate_http_url(url)
+        except ValueError as exc:
+            raise WriteBlocked(
+                Reason.NOT_THE_LINKER,
+                f"invalid linker URL {url!r}: {exc}",
+                {"url": url},
+            ) from exc
+        request = urllib.request.Request(  # noqa: S310 - scheme validated above
+            safe_url,
             data=json.dumps(payload).encode(),
             headers={"Content-Type": "application/json"},
             method="POST",
         )
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as resp:
+            with urllib.request.urlopen(request, timeout=self.timeout) as resp:  # noqa: S310
                 raw = resp.read().decode()
         except urllib.error.HTTPError as exc:
             body = ""
             try:
-                body = exc.read().decode()
-            except Exception:  # noqa: BLE001 - the status still has to be reported
-                pass
+                with contextlib.suppress(OSError, UnicodeDecodeError):
+                    body = exc.read().decode()
             finally:
                 exc.close()
             detail = {"url": url, "http_status": exc.code, "body": body[:400]}
-            try:
+            with contextlib.suppress(ValueError):
                 parsed = json.loads(body)
                 if isinstance(parsed, dict):
                     detail["error"] = parsed.get("error")
-            except ValueError:
-                pass
             raise WriteBlocked(
                 Reason.LINKER_REFUSED,
                 f"{path} returned HTTP {exc.code}: {detail.get('error') or body[:200]}",

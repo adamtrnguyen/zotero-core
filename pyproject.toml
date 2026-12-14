@@ -62,8 +62,8 @@ target-version = "py310"
 line-length = 100
 
 [tool.ruff.lint]
-# The fleet base rules (E F W I B UP C4 C901 TID252), plus the rest of TID.
-select = ["E", "F", "W", "I", "B", "UP", "C4", "C901", "TID", "TID252"]
+# The fleet base rules (E F W I B UP C4 C901 TID252), TID, and security rules (S).
+select = ["E", "F", "W", "I", "B", "UP", "C4", "C901", "TID", "TID252", "S"]
 
 # Absolute imports only, matching `omni-rag` (which sets the same rule). This is not
 # style: the Phase-2 move shifted seven modules one directory deeper, and every
@@ -76,7 +76,7 @@ ban-relative-imports = "all"
 # `from .conftest import` is pytest's own co-location idiom -- conftest is DEFINED by
 # sitting beside its tests, so the "this breaks when the file moves" rationale above
 # does not apply. Exempted here rather than rewritten to keep pytest's collection intact.
-"tests/**" = ["TID252"]
+"tests/**" = ["TID252", "S101", "S108", "S608"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["zotero_core"]

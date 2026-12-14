@@ -9,7 +9,6 @@ from __future__ import annotations
 import pytest
 
 from zotero_core.domain.annotation_type import (
-    ANNOTATION_TYPE,
     ANNOTATION_TYPE_NAMES,
     AnnotationType,
     label_for,
@@ -54,14 +53,10 @@ def test_the_schema_list_is_derived_not_transcribed():
     assert ANNOTATION_TYPE_NAMES == tuple(t.label for t in AnnotationType)
 
 
-def test_the_dict_shape_is_declared_once_in_the_domain():
-    """WAS `test_the_legacy_dict_shape_still_resolves_where_it_did`, which pinned a
-    re-export in `sqlite/annotations.py` on the grounds that the name was "imported by
-    name in the test suite and by the MCP adapter". Only the first half was true -- the
-    adapter imports `ZoteroAnnotationError` from that module, never `ANNOTATION_TYPE` --
-    so the shim existed for its own tests. Removed; the domain is the one declaration.
-    """
-    assert ANNOTATION_TYPE == {
+def test_adding_a_type_to_the_enum_would_reach_every_consumer():
+    """The property that makes this worth doing: one declaration, every consumer."""
+    assert len(ANNOTATION_TYPE_NAMES) == len(list(AnnotationType))
+    assert {int(t): t.label for t in AnnotationType} == {
         1: "highlight",
         2: "note",
         3: "image",
@@ -69,8 +64,3 @@ def test_the_dict_shape_is_declared_once_in_the_domain():
         5: "underline",
         6: "text",
     }
-
-
-def test_adding_a_type_to_the_enum_would_reach_every_consumer():
-    """The property that makes this worth doing: one declaration, three consumers."""
-    assert len(ANNOTATION_TYPE) == len(ANNOTATION_TYPE_NAMES) == len(list(AnnotationType))

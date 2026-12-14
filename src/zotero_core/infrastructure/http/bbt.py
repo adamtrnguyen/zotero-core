@@ -4,6 +4,8 @@ import json
 import urllib.error
 import urllib.request
 
+from zotero_core.infrastructure.http.urls import validate_http_url
+
 DEFAULT_BBT_RPC_URL = "http://127.0.0.1:23119/better-bibtex/json-rpc"
 
 
@@ -28,16 +30,20 @@ class BetterBibTeXClient:
         return None
 
     def _call(self, method: str, params: list) -> object | None:
+        try:
+            url = validate_http_url(self.url)
+        except ValueError:
+            return None
         body = json.dumps({"jsonrpc": "2.0", "method": method, "params": params, "id": 1}).encode(
             "utf-8"
         )
-        request = urllib.request.Request(
-            self.url,
+        request = urllib.request.Request(  # noqa: S310 - scheme validated above
+            url,
             data=body,
             headers={"Content-Type": "application/json"},
         )
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:  # noqa: S310
                 payload = json.load(response)
         except urllib.error.HTTPError as exc:
             exc.close()

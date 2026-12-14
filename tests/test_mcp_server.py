@@ -432,5 +432,35 @@ def test_the_adapter_imports_without_the_mcp_extra_installed():
     """Follows from the test above, asserted directly: the module has to be importable
     for `TOOLS` to be inspectable and for the entry point to reach its own error
     message ("uv sync --extra mcp") instead of an ImportError traceback."""
+    from zotero_core.interfaces import mcp_server
+
     assert adapter.SERVER_NAME == "zotero-writes"
-    assert callable(adapter.run)
+    assert callable(adapter.render_call)
+    assert callable(mcp_server.run)
+
+
+def test_write_mcp_render_call_includes_code_on_unexpected_errors(monkeypatch):
+    def _boom(*_a, **_k):
+        raise RuntimeError("unexpected transport crash")
+
+    monkeypatch.setattr(adapter, "call_writes", _boom)
+    payload = json.loads(adapter.render_call("trash_items", {"item_keys": ["AAAA1111"]}))
+    assert payload["ok"] is False
+    assert payload["code"] == "internal_error"
+    assert payload["error_type"] == "RuntimeError"
+
+
+def test_read_mcp_get_zotero_sources_supports_include_all(zotero, ctx):
+    from zotero_core.interfaces import read_mcp
+
+    zotero.add("PARENT01", title="Unannotated Paper")
+    zotero.add("PDF00001", item_type="attachment", parent="PARENT01")
+
+    annotated_only = read_mcp.call_read("get_zotero_sources", {"include_citekeys": False}, ctx=ctx)
+    assert annotated_only["count"] == 0
+
+    all_sources = read_mcp.call_read(
+        "get_zotero_sources", {"include_citekeys": False, "include_all": True}, ctx=ctx
+    )
+    assert all_sources["count"] == 1
+    assert all_sources["sources"][0].attachment_key == "PDF00001"

@@ -29,25 +29,12 @@ from html.parser import HTMLParser
 
 from zotero_core.domain.errors import Reason, WriteBlocked
 from zotero_core.domain.ports.paper_resolver import ResolvedPaper
+from zotero_core.infrastructure.http.urls import validate_http_url
 
 USER_AGENT = "zotero-core (+https://github.com/adamtrnguyen/zotero-core)"
 TIMEOUT = 30.0
 MAX_RESPONSE_BYTES = 10 * 1024 * 1024
 MAX_PDF_BYTES = 200 * 1024 * 1024
-_ALLOWED_SCHEMES = frozenset({"http", "https"})
-
-
-def validate_http_url(url: str) -> str:
-    """Require an absolute http/https URL with a network host.
-
-    Blocks `file://`, `ftp://`, `javascript:` and bare relative paths from reaching
-    `urllib.request.urlopen`.
-    """
-    cleaned = url.strip()
-    parsed = urllib.parse.urlsplit(cleaned)
-    if parsed.scheme.lower() not in _ALLOWED_SCHEMES or not parsed.netloc:
-        raise ValueError(f"only http/https URLs are allowed (got {url!r})")
-    return cleaned
 
 
 _ARXIV_ID = re.compile(
@@ -165,11 +152,11 @@ class WebPaperResolver:
             safe_url = validate_http_url(pdf_url)
         except ValueError as exc:
             raise RuntimeError(f"PDF download blocked: {exc}") from exc
-        request = urllib.request.Request(
+        request = urllib.request.Request(  # noqa: S310 - scheme validated above
             safe_url, headers={"User-Agent": USER_AGENT, "Accept": "application/pdf"}
         )
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:  # noqa: S310
                 final_url = response.geturl() if hasattr(response, "geturl") else safe_url
                 if final_url:
                     validate_http_url(final_url)
@@ -199,11 +186,11 @@ class WebPaperResolver:
             raise WriteBlocked(
                 Reason.PAPER_UNRESOLVED, f"refused non-HTTP URL {url!r}: {exc}", {"url": url}
             ) from exc
-        request = urllib.request.Request(
+        request = urllib.request.Request(  # noqa: S310 - scheme validated above
             safe_url, headers={"User-Agent": USER_AGENT, "Accept": accept}
         )
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:  # noqa: S310
                 final_url = response.geturl() if hasattr(response, "geturl") else safe_url
                 if final_url:
                     validate_http_url(final_url)
@@ -269,8 +256,15 @@ def _person(name: str) -> dict[str, str]:
 
 
 def parse_arxiv_atom(xml: str, arxiv_id: str) -> ResolvedPaper:
+    upper = xml.upper()
+    if "<!DOCTYPE" in upper or "<!ENTITY" in upper:
+        raise WriteBlocked(
+            Reason.PAPER_UNRESOLVED,
+            f"arXiv response for {arxiv_id} contained disallowed DTD/ENTITY declarations",
+            {"arxiv_id": arxiv_id},
+        )
     try:
-        root = ET.fromstring(xml)
+        root = ET.fromstring(xml)  # noqa: S314 - zero-dep stdlib; DTD/ENTITY rejected above
     except ET.ParseError as exc:
         raise WriteBlocked(
             Reason.PAPER_UNRESOLVED,

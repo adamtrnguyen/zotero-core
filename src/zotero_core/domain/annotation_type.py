@@ -42,9 +42,6 @@ class AnnotationType(int, Enum):
 #: out, so nothing has to keep it in step.
 ANNOTATION_TYPE_NAMES: tuple[str, ...] = tuple(t.label for t in AnnotationType)
 
-#: The `{id: name}` shape, derived from the enum rather than typed out a second time.
-ANNOTATION_TYPE: dict[int, str] = {int(t): t.label for t in AnnotationType}
-
 
 def label_for(type_id: int) -> str:
     """Name for a stored type id, with ONE fallback for a type Zotero adds later.

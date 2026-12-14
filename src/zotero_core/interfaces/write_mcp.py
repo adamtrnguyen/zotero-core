@@ -64,7 +64,6 @@ of every consumer that only wants to read a catalogue. `.importlinter` enforces 
 
 from __future__ import annotations
 
-import asyncio
 from typing import Any
 
 from zotero_core.application.results import ok
@@ -97,7 +96,6 @@ from zotero_core.application.services.verbs import (
 )
 from zotero_core.domain.errors import WriteBlocked
 from zotero_core.interfaces.factory import build_write_session
-from zotero_core.interfaces.mcp_runtime import run_stdio
 from zotero_core.interfaces.rendering import render_json
 from zotero_core.interfaces.tool_spec import WriteToolSpec as _ToolSpec
 from zotero_core.interfaces.tool_spec import dispatch as _dispatch
@@ -734,13 +732,6 @@ def call_writes(
     )
 
 
-def run() -> None:
-    try:
-        asyncio.run(main())
-    except KeyboardInterrupt:
-        pass
-
-
 def render_call(name: str, arguments: dict[str, Any]) -> str:
     """One tool call, rendered. The ONLY part of the server this adapter still owns.
 
@@ -754,12 +745,13 @@ def render_call(name: str, arguments: dict[str, Any]) -> str:
     except WriteBlocked as exc:
         payload = exc.as_dict()
     except Exception as exc:  # noqa: BLE001 - the envelope is the contract
-        payload = {"ok": False, "error": str(exc), "error_type": type(exc).__name__}
+        payload = {
+            "ok": False,
+            "code": "internal_error",
+            "error": str(exc),
+            "error_type": type(exc).__name__,
+        }
     return _render(payload)
-
-
-async def main() -> None:
-    await run_stdio(SERVER_NAME, TOOLS, render_call)
 
 
 def _render(payload: Any) -> str:

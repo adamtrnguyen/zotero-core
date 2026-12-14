@@ -107,7 +107,7 @@ class ZoteroItemStore:
              LEFT JOIN itemData idt ON idt.itemID = i.itemID AND idt.fieldID = f.fieldID
              LEFT JOIN itemDataValues idv ON idv.valueID = idt.valueID
                  WHERE i.libraryID = ? AND i.key IN ({placeholders})
-                """,
+                """,  # noqa: S608 - parameterized '?' placeholder list only
                 (self.library_id, *wanted),
             ).fetchall()
             children = self._children(conn, wanted)
@@ -153,7 +153,7 @@ class ZoteroItemStore:
               JOIN items c ON c.itemID = n.itemID
               JOIN items p ON p.itemID = n.parentItemID
              WHERE p.libraryID = ? AND p.key IN ({placeholders})
-            """,
+            """,  # noqa: S608 - parameterized '?' placeholder list only
             (self.library_id, *keys, self.library_id, *keys),
         ).fetchall()
         out: dict[str, list[str]] = {}
@@ -256,7 +256,7 @@ class ZoteroItemStore:
                   JOIN itemTags it ON it.itemID = i.itemID
                   JOIN tags t ON t.tagID = it.tagID
                  WHERE i.libraryID = ? AND i.key IN ({placeholders})
-                """,
+                """,  # noqa: S608 - parameterized '?' placeholder list only
                 (self.library_id, *wanted),
             ).fetchall()
         finally:

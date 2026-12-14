@@ -21,7 +21,7 @@ import sqlite3
 
 import pytest
 
-from zotero_core.domain.annotation_type import ANNOTATION_TYPE
+from zotero_core.domain.annotation_type import ANNOTATION_TYPE_NAMES, AnnotationType
 from zotero_core.infrastructure.http.bridge import ZoteroBridgeError
 from zotero_core.infrastructure.sqlite.connect import ZoteroReadError
 from zotero_core.interfaces import read_mcp
@@ -98,14 +98,15 @@ def test_schema_shape_is_valid_json_schema_object():
 def test_the_annotation_type_vocabulary_is_discoverable():
     """Types 3-6 used to be unguessable: the description advertised two by example.
 
-    Pinned against `ANNOTATION_TYPE` so adding a type to the store fails here rather
-    than silently leaving the schema behind.
+    Pinned against `AnnotationType` so adding a type fails here rather than silently
+    leaving the schema behind.
     """
-    assert set(read_mcp.ANNOTATION_TYPE_NAMES) == set(ANNOTATION_TYPE.values())
+    expected = {t.label for t in AnnotationType}
+    assert set(read_mcp.ANNOTATION_TYPE_NAMES) == expected == set(ANNOTATION_TYPE_NAMES)
     for spec in read_mcp.TOOLS:
         prop = spec.properties.get("annotation_types")
         if prop is not None:
-            assert set(prop["items"]["enum"]) == set(ANNOTATION_TYPE.values())
+            assert set(prop["items"]["enum"]) == expected
 
 
 # --------------------------------------------------------------------------

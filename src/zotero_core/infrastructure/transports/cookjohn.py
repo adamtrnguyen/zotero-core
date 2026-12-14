@@ -34,6 +34,7 @@ import urllib.request
 from zotero_core.domain.errors import Reason, WriteBlocked
 from zotero_core.domain.services.identity import find_embedded_key, is_key
 from zotero_core.domain.version import VERSION
+from zotero_core.infrastructure.http.urls import validate_http_url
 
 DEFAULT_COOKJOHN_URL = "http://127.0.0.1:23121/mcp"
 
@@ -82,11 +83,19 @@ class CookjohnClient:
 
     def _rpc(self, method: str, params: dict) -> dict:
         self._id += 1
+        try:
+            safe_url = validate_http_url(self.url)
+        except ValueError as exc:
+            raise WriteBlocked(
+                Reason.COOKJOHN_REFUSED,
+                f"invalid cookjohn URL {self.url!r}: {exc}",
+                {"url": self.url, "method": method},
+            ) from exc
         body = json.dumps(
             {"jsonrpc": "2.0", "id": self._id, "method": method, "params": params}
         ).encode()
-        request = urllib.request.Request(
-            self.url,
+        request = urllib.request.Request(  # noqa: S310 - scheme validated above
+            safe_url,
             data=body,
             headers={
                 "Content-Type": "application/json",
@@ -95,7 +104,7 @@ class CookjohnClient:
             method="POST",
         )
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as resp:
+            with urllib.request.urlopen(request, timeout=self.timeout) as resp:  # noqa: S310
                 raw = resp.read().decode()
         except urllib.error.HTTPError as exc:
             status = exc.code

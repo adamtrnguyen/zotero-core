@@ -89,10 +89,10 @@ class ZoteroAnnotationStore:
         `list_pdfs` still restricts to PDFs on purpose — it enumerates the PDF corpus for
         `omni-rag`, which is a different question.
         """
-        having_clause = "" if include_all else "HAVING ann_count > 0"
+        min_annotations = 0 if include_all else 1
         with contextlib.closing(self._connect()) as conn:
             rows = conn.execute(
-                f"""
+                """
                 WITH annotated AS (
                     SELECT
                         att.itemID       AS att_id,
@@ -110,7 +110,7 @@ class ZoteroAnnotationStore:
                       AND (att.parentItemID IS NULL
                            OR att.parentItemID NOT IN (SELECT itemID FROM deletedItems))
                     GROUP BY att.itemID
-                    {having_clause}
+                    HAVING ann_count >= ?
                 ),
                 titles AS (
                     SELECT id.itemID, idv.value AS title
@@ -141,7 +141,7 @@ class ZoteroAnnotationStore:
                 LEFT JOIN authors au ON au.itemID = an.parent_id
                 ORDER BY COALESCE(t.title, ta.title) COLLATE NOCASE
                 """,
-                (self.library_id,),
+                (self.library_id, min_annotations),
             ).fetchall()
         return [
             ZoteroSource(

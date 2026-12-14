@@ -58,7 +58,7 @@ MAX_DEPTH = 32
 PATH_SEPARATOR = " > "
 
 
-_TREE_SQL = f"""
+_TREE_SQL = """
 WITH RECURSIVE tree(collectionID, key, name, parentCollectionID, depth, path) AS (
     SELECT c.collectionID, c.key, c.collectionName, c.parentCollectionID, 0, c.collectionName
       FROM collections c
@@ -68,7 +68,7 @@ WITH RECURSIVE tree(collectionID, key, name, parentCollectionID, depth, path) AS
            t.depth + 1, t.path || :sep || c.collectionName
       FROM collections c
       JOIN tree t ON c.parentCollectionID = t.collectionID
-     WHERE c.libraryID = :library_id AND t.depth < {MAX_DEPTH}
+     WHERE c.libraryID = :library_id AND t.depth < :max_depth
 )
 SELECT t.collectionID, t.key, t.name, t.parentCollectionID, t.depth, t.path,
        (SELECT COUNT(*)
@@ -146,7 +146,8 @@ class ZoteroCollectionStore:
         conn, read_mode = open_readonly(self.db_path, busy_timeout_ms=self.busy_timeout_ms)
         try:
             rows = conn.execute(
-                _TREE_SQL, {"library_id": self.library_id, "sep": PATH_SEPARATOR}
+                _TREE_SQL,
+                {"library_id": self.library_id, "sep": PATH_SEPARATOR, "max_depth": MAX_DEPTH},
             ).fetchall()
         finally:
             conn.close()

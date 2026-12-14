@@ -10,6 +10,8 @@ from __future__ import annotations
 import urllib.error
 import urllib.request
 
+from zotero_core.infrastructure.http.urls import validate_http_url
+
 #: Zotero's built-in HTTP server. Not the linker plugin and not cookjohn -- this is the
 #: application's own port, which answers whenever Zotero is open at all.
 ZOTERO_SERVER_URL = "http://127.0.0.1:23119/"
@@ -31,10 +33,11 @@ class HttpZoteroProbe:
         report the opposite of the truth.
         """
         try:
-            with urllib.request.urlopen(self.url, timeout=self.timeout):
+            safe_url = validate_http_url(self.url)
+            with urllib.request.urlopen(safe_url, timeout=self.timeout):  # noqa: S310
                 return True
         except urllib.error.HTTPError as exc:
             exc.close()
             return True
-        except OSError:
+        except (OSError, ValueError):
             return False
