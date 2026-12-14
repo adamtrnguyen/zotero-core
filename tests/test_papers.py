@@ -307,3 +307,21 @@ def test_csl_date_handles_none_parts():
     assert web._csl_date({"issued": {"date-parts": [[2024, None]]}}) == "2024"
     assert web._csl_date({"issued": {"date-parts": [[None, 5]]}}) == ""
     assert web._csl_date({"issued": {"date-parts": [[2024, 3, None]]}}) == "2024-03"
+
+
+@pytest.mark.parametrize("bad_title", ["", "\r", "   \t\n", [], ["  \r\n "], [None]])
+def test_csl_whitespace_only_title_is_refused(bad_title):
+    with pytest.raises(WriteBlocked) as exc:
+        web.from_csl({"type": "article-journal", "title": bad_title}, doi="10.1/x")
+    assert exc.value.code == Reason.PAPER_UNRESOLVED
+
+
+@pytest.mark.parametrize("bad_title", ["", "\r", "   \t\n"])
+def test_meta_tags_whitespace_only_title_is_refused(bad_title):
+    with pytest.raises(WriteBlocked) as exc:
+        web.from_meta_tags({"citation_title": [bad_title]}, "https://example.org/p")
+    assert exc.value.code == Reason.PAPER_UNRESOLVED
+    html = f'<html><head><meta name="citation_title" content="{bad_title}"></head></html>'
+    with pytest.raises(WriteBlocked) as exc_html:
+        web.from_meta_tags(web.parse_meta_tags(html), "https://example.org/p")
+    assert exc_html.value.code == Reason.PAPER_UNRESOLVED

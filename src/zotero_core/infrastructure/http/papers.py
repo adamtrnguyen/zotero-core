@@ -341,26 +341,32 @@ def _csl_date(csl: dict) -> str:
     return ""
 
 
+def _csl_text(value: object) -> str:
+    if isinstance(value, list):
+        value = value[0] if value else None
+    if value is None:
+        return ""
+    return " ".join(str(value).split())
+
+
 def from_csl(csl: dict, *, doi: str, landing_url: str | None = None) -> ResolvedPaper:
-    title = csl.get("title")
-    title = title[0] if isinstance(title, list) and title else title
+    title = _csl_text(csl.get("title"))
     if not title:
         raise WriteBlocked(
             Reason.PAPER_UNRESOLVED, f"the DOI record for {doi} has no title", {"doi": doi}
         )
     item_type = _CSL_TYPES.get(csl.get("type", ""), "journalArticle")
-    venue = csl.get("container-title")
-    venue = venue[0] if isinstance(venue, list) and venue else venue
+    venue = _csl_text(csl.get("container-title"))
     abstract = re.sub(r"<[^>]+>", "", csl.get("abstract") or "")
     fields = {
-        "title": " ".join(str(title).split()),
+        "title": title,
         "date": _csl_date(csl),
         "DOI": csl.get("DOI") or doi,
         "url": csl.get("URL") or landing_url or f"https://doi.org/{doi}",
         "abstractNote": " ".join(abstract.split()),
     }
     if venue and item_type in _VENUE_FIELD:
-        fields[_VENUE_FIELD[item_type]] = str(venue)
+        fields[_VENUE_FIELD[item_type]] = venue
     if item_type in ("journalArticle", "conferencePaper", "bookSection"):
         fields.update({"volume": str(csl.get("volume") or ""), "pages": str(csl.get("page") or "")})
     if item_type == "journalArticle":
@@ -419,7 +425,9 @@ class _MetaTags(HTMLParser):
         name = (attr.get("name") or attr.get("property") or "").lower()
         content = attr.get("content")
         if name.startswith("citation_") and content:
-            self.tags.setdefault(name, []).append(" ".join(content.split()))
+            cleaned = " ".join(content.split())
+            if cleaned:
+                self.tags.setdefault(name, []).append(cleaned)
 
     def handle_endtag(self, tag: str) -> None:
         if tag == "title":
@@ -441,7 +449,7 @@ def parse_meta_tags(html: str) -> dict[str, list[str]]:
 
 def from_meta_tags(tags: dict[str, list[str]], url: str) -> ResolvedPaper:
     def first(name: str) -> str:
-        return (tags.get(name) or [""])[0]
+        return " ".join((tags.get(name) or [""])[0].split())
 
     title = first("citation_title")
     if not title:
@@ -482,6 +490,6 @@ def from_meta_tags(tags: dict[str, list[str]], url: str) -> ResolvedPaper:
         source="meta",
         item_type=item_type,
         fields={k: v for k, v in fields.items() if v},
-        creators=tuple(_person(a) for a in tags.get("citation_author", [])),
+        creators=tuple(_person(a) for a in tags.get("citation_author", []) if a.strip()),
         pdf_url=pdf_url,
     )

@@ -7,7 +7,7 @@ import string
 import urllib.parse
 
 import pytest
-from hypothesis import given
+from hypothesis import example, given
 from hypothesis import strategies as st
 
 from zotero_core.application.services import replay, verbs
@@ -168,6 +168,8 @@ def test_csl_date_never_crashes_on_partial_or_none_date_parts(date_parts):
     assert isinstance(res, str)
 
 
+@example(title="\r", date_parts=[], authors=[])
+@example(title=["   "], date_parts=[], authors=[])
 @given(
     title=st.none() | st.text(max_size=40) | st.lists(st.text(max_size=20), max_size=2),
     date_parts=st.lists(st.lists(st.none() | st.integers(1, 2050), max_size=3), max_size=2),
