@@ -48,7 +48,10 @@ PUBLISHED = (
     # that writes to import `zotero_core.application.*` by path.
     "CookjohnClient",
     "LinkerClient",
+    "create_collection",
+    "create_item",
     "import_attachment",
+    "link_attachment",
     "update_metadata",
     "write_note",
     # The composition root, published because the verbs now REQUIRE a session.
@@ -124,7 +127,10 @@ def test_the_public_surface_is_enough_to_write():
         "Reason",
         "ALL_REASONS",
         "CookjohnClient",
+        "create_collection",
+        "create_item",
         "import_attachment",
+        "link_attachment",
         "update_metadata",
         "write_note",
     ):

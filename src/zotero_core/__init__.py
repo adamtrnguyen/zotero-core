@@ -57,7 +57,14 @@ __version__ = "0.4.0"
 # `from zotero_core import write_note` and `hasattr` still work. The transports stay eager:
 # they are infrastructure, which this file may import. A root `__all__` deviates from
 # omni-rag's "never re-export" on purpose, because it IS the published API.
-_LAZY_WRITE_VERBS = ("import_attachment", "update_metadata", "write_note")
+_LAZY_WRITE_VERBS: dict[str, str] = {
+    "create_collection": "zotero_core.application.services.collections",
+    "create_item": "zotero_core.application.services.verbs",
+    "import_attachment": "zotero_core.application.services.verbs",
+    "link_attachment": "zotero_core.application.services.verbs",
+    "update_metadata": "zotero_core.application.services.verbs",
+    "write_note": "zotero_core.application.services.verbs",
+}
 
 #: The composition root, BOTH halves. Published because the verbs require a `WriteSession`
 #: and `ZoteroContext` requires eight ports, so a consumer cannot build either itself:
@@ -68,10 +75,8 @@ _LAZY_FACTORY = ("build_write_session", "build_context")
 
 
 def __getattr__(name: str):
-    source = None
-    if name in _LAZY_WRITE_VERBS:
-        source = "zotero_core.application.services.verbs"
-    elif name in _LAZY_FACTORY:
+    source = _LAZY_WRITE_VERBS.get(name)
+    if source is None and name in _LAZY_FACTORY:
         source = "zotero_core.interfaces.factory"
     if source:
         import importlib
@@ -113,7 +118,10 @@ __all__ = [
     "clean_isbn",
     "CookjohnClient",
     "LinkerClient",
+    "create_collection",
+    "create_item",
     "import_attachment",
+    "link_attachment",
     "update_metadata",
     "write_note",
     "build_write_session",
