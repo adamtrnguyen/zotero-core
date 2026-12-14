@@ -14,7 +14,7 @@ mcp = [
   # and no `mcp.server.fastmcp`. Both adapters target 1.x; an unpinned `>=1.0.0` resolves
   # 2.0.0 and crashes the server at import. calibre-mcp pins the same way for the same
   # reason. Revisit only by porting both adapters.
-  "mcp>=1.26.0,<2",
+  "mcp>=1.30.0,<2",
 ]
 
 [project.scripts]
@@ -28,18 +28,34 @@ zotero-core-mcp = "zotero_core.interfaces.mcp_server:run"
 # into, while nobody consuming this package wants a type checker.
 dev = [
     "pytest>=8",
+    "pytest-xdist>=3.6",
+    "pytest-cov>=6",
     # Exact pins: a float turns the gate red with no code change. The ruff pin equals the
     # ruff-pre-commit `rev` in .pre-commit-config.yaml; bump the two together.
     "ruff==0.17.2",
     "ty==0.0.88",
     "import-linter>=2.9",
     "vulture>=2.14",
+    "deptry>=0.23",
     "codespell>=2.4",
+    "hypothesis>=6.120",
+    "z3-solver>=4.13",
 ]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q --strict-markers --strict-config"
+
+[tool.coverage.run]
+source = ["zotero_core"]
+branch = true
+
+[tool.coverage.report]
+fail_under = 86
+show_missing = true
+
+[tool.deptry]
+known_first_party = ["zotero_core"]
 
 [tool.ruff]
 target-version = "py310"
