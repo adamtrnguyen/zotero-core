@@ -1,6 +1,6 @@
 # Commits run the fast fixers; the whole gate, `just qa`, runs before a push. `just` finds the
-# suite's justfile in the parent directory. Install with `uvx pre-commit install` (both hook
-# types): a config nobody installed enforces nothing. Why: docs/history/2026-11-04-qa-gate.md.
+# suite's justfile in the parent directory. Install with `prek install -f` (or `uvx prek install -f`,
+# both hook types): a config nobody installed enforces nothing. Why: docs/history/2026-11-04-qa-gate.md.
 default_install_hook_types: [pre-commit, pre-push]
 default_stages: [pre-commit]
 
@@ -33,8 +33,7 @@ repos:
   - repo: local
     hooks:
       # The gate itself, named by recipe so hook and gate cannot disagree. Pre-push, because
-      # the tests are most of the cost. Through `just`: a bare `uv run pytest` fails to spawn
-      # under `uvx pre-commit`.
+      # the tests are most of the cost. Through `just` so hook and gate share one path.
       - id: qa
         name: just qa
         entry: just qa
